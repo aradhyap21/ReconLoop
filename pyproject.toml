@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.backends.legacy:build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--tb=short -q"
+python_files = "test_*.py"
+python_classes = "Test*"
+python_functions = "test_*"
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_return_any = true
+warn_unused_configs = true
+show_error_codes = true
+
+[[tool.mypy.overrides]]
+module = ["matcher.*", "agent.*", "eval.*"]
+strict = true
+
+[[tool.mypy.overrides]]
+module = [
+    "pandas.*",
+    "streamlit.*",
+    "dateutil.*",
+    "hypothesis.*",
+]
+ignore_missing_imports = true

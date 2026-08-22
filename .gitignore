@@ -1,0 +1,26 @@
+# Secret environment variables — never commit real credentials
+.env
+
+# Hypothesis test database (auto-generated, machine-specific)
+.hypothesis/
+
+# Generated synthetic data files — recreated from seed on every run
+data/generated/
+
+# Python bytecode caches
+__pycache__/
+*.pyc
+*.pyo
+
+# mypy type-checking cache
+.mypy_cache/
+
+# pytest coverage artefacts
+.coverage
+htmlcov/
+
+# Common Python packaging / tooling artefacts
+*.egg-info/
+dist/
+build/
+.pytest_cache/
