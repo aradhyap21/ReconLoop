@@ -42,12 +42,16 @@ class BatchResolution:
                        ``"tolerance"``.
         rows:          Ordered list of ``entity_id`` strings belonging to
                        this batch.
+        category:      Optional resolution category code, e.g. ``"ROUNDING"``
+                       for the tolerance pass.  Defaults to ``None`` for the
+                       exact pass (no special category needed).
     """
 
     settlement_id: str
     bank_utr: str
     pass_name: Literal["exact", "tolerance"]
     rows: list[str] = field(default_factory=list)
+    category: str | None = None
 
 
 # ---------------------------------------------------------------------------
