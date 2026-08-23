@@ -150,7 +150,7 @@ and/or design properties it satisfies.
     - Achieve ≥ 80% line coverage on `matcher/exact.py`.
     - _Requirements: 9.3_
 
-- [ ] 5. Deterministic matcher — tolerance pass (`matcher/tolerance.py`)
+- [x] 5. Deterministic matcher — tolerance pass (`matcher/tolerance.py`)
   - [~] 5.1 Implement `matcher/tolerance.py`: `run_tolerance_pass()` applied only to residual
     batches from exact pass; accept `|net − credit_amount| ∈ {1, 2}`; annotate with
     `category="ROUNDING"`, `pass_name="tolerance"`.
@@ -176,7 +176,7 @@ and/or design properties it satisfies.
     - Achieve ≥ 80% line coverage on `matcher/tolerance.py`.
     - _Requirements: 9.3_
 
-- [ ] 6. Cross-period refund tracer (`matcher/refund_tracer.py`)
+- [x] 6. Cross-period refund tracer (`matcher/refund_tracer.py`)
   - [~] 6.1 Implement `matcher/refund_tracer.py`: `RefundTraceResolution` dataclass and
     `run_refund_tracer()`.
     - For each residual batch, identify `type=="refund"` rows and expected deduction.
