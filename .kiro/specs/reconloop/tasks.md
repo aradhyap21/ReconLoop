@@ -217,7 +217,7 @@ and/or design properties it satisfies.
 - [~] 7. Checkpoint — core matchers
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 8. State classifier (`matcher/state_classifier.py`)
+- [x] 8. State classifier (`matcher/state_classifier.py`)
   - [~] 8.1 Implement `matcher/state_classifier.py`: `ClassifiedRow` dataclass and
     `run_state_classifier()`.
     - Apply triage in fixed order: `PENDING_SETTLEMENT` → `DISPUTED` → `DATA_INSUFFICIENT`;
@@ -268,7 +268,7 @@ and/or design properties it satisfies.
     - Achieve ≥ 80% line coverage on `matcher/state_classifier.py`.
     - _Requirements: 9.3_
 
-- [ ] 9. Agent tools (`agent/tools.py`)
+- [x] 9. Agent tools (`agent/tools.py`)
   - [~] 9.1 Implement `agent/tools.py` with `lookup_order()`, `lookup_dispute()`,
     `compute_variance()` functions and a `ToolRegistry` dict mapping tool names to callables.
     - `lookup_order(order_id)` → order metadata dict (amount, currency, status, created_at,
