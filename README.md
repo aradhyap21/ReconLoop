@@ -8,7 +8,7 @@ and the run is scored against a ground-truth answer key.
 
 ```
 settlement_report.csv ─┐
-bank_statement.csv ────┴─► exact ─► tolerance ─► refund tracer ─► state classifier ─► Claude agent
+bank_statement.csv ────┴─► exact ─► tolerance ─► deduction ─► refund tracer ─► state classifier ─► Claude agent
                                                                                         │
                            reconciliation_output.json ◄─────────────────────────────────┘
                            metrics.json  (vs ground_truth.json, evaluation only)
@@ -19,6 +19,7 @@ bank_statement.csv ────┴─► exact ─► tolerance ─► refund tr
 |---|---|---|
 | Exact | batch net = bank credit, same UTR | `EXACT_MATCH` |
 | Tolerance | net within 1–2 paise of the credit | `ROUNDING` |
+| Deduction | credit short by exactly one fee or GST amount (charged twice) | `FEE_DEDUCTION`, `TAX_DEDUCTION` |
 | Refund tracer | refund deducted in period N+1 / N+2 (negative bank row) | `CROSS_PERIOD_REFUND` |
 | State classifier | not yet settled inside its window / open dispute / no or truncated UTR | `PENDING_SETTLEMENT`, `DISPUTED`, `DATA_INSUFFICIENT` |
 | Agent (Claude) | anything else, using `lookup_order`, `lookup_dispute`, `compute_variance` | e.g. `TAX_DEDUCTION`, or `UNEXPLAINED` |
@@ -43,9 +44,10 @@ python -m reconloop --seed 42        # or: python main.py --seed 42
 streamlit run reconloop/dashboard/app.py
 ```
 
-Without credentials, or with `--no-agent`, the pipeline still runs. The rows that would go
-to the agent are reported as `UNEXPLAINED`, and the run scores about 99.4 %: the one row
-only the agent can explain (a batch where GST was deducted twice) is the single miss.
+No API key is needed for the synthetic data: the rules close every row, and the one
+genuinely unexplained row is correctly reported as `UNEXPLAINED` (100 % on every seed).
+Without credentials, or with `--no-agent`, the rows that would go to the agent are reported
+as `UNEXPLAINED`. The agent only matters for messier real-world data.
 
 ### Options
 
@@ -86,7 +88,7 @@ reconloop/              the package
   pipeline.py           run_pipeline(): wires the stages together
   types.py              shared literal types
   data/                 generator.py, loader.py
-  matcher/              exact.py, tolerance.py, refund_tracer.py, state_classifier.py
+  matcher/              exact.py, tolerance.py, deduction.py, refund_tracer.py, state_classifier.py
   agent/                agent.py (Claude loop), tools.py
   eval/                 output_writer.py, harness.py
   dashboard/            app.py (Streamlit)

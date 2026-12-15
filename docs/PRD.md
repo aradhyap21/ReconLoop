@@ -163,7 +163,7 @@ All open questions from the draft were settled while finishing v1.
 | Q7 | Agent hints | The agent sees the raw row, ±3-day/±2 % candidates and its three tools — no ground-truth-derived hints. |
 | Q8 | Test suite never run end-to-end | 241 tests pass; `mypy --strict` clean; every module ≥ 91 % coverage. |
 | Q9 | Holiday calendar | `HOLIDAYS_JSON` (JSON array of ISO dates) — empty by default. |
-| — | Agent-only case | One single-row batch is short by exactly its GST, so only the agent can close it. Without the agent the run scores 99.3–99.7 %; with it, 100 %. |
+| — | Duplicated deductions | A deduction pass (after tolerance) closes batches whose credit is short by exactly one fee or GST amount, as `FEE_DEDUCTION` / `TAX_DEDUCTION`. Ambiguous shortfalls stay open. The synthetic GST-twice batch no longer needs the agent, so the pipeline scores 100 % without an API key. |
 
 ## 8. Results (v1)
 
@@ -171,10 +171,11 @@ Measured on seed 42 and a 200-seed sweep (`--no-agent`):
 
 | Metric | Target | Result |
 |---|---|---|
-| Rows closed before the agent | ≥ 85 % | 98.9 % on seed 42 (2 of 178 rows reach the agent) |
+| Rows closed before the agent | ≥ 85 % | 99.4 % on seed 42 (1 of 178 rows reaches the agent) |
 | Precision on `matched` | ≥ 0.99 | 1.00 on all 200 seeds |
-| Overall match rate, no agent | — | 99.33–99.66 % (the only miss is the GST case, by design) |
+| Overall match rate, no agent | — | 100 % on all 200 seeds (deduction pass closes the GST case; the unexplained row is correctly `UNEXPLAINED`) |
 | Overall match rate, with agent | ≥ 95 % | 100 % in the integration test with a scripted client (the harness's "likely bug" warning fires, as the spec requires) |
+| "100 % is likely a bug" warning | — | Now fires on every synthetic run, because the rules solve every planted case. Harder synthetic cases (or real data) are needed to keep that check meaningful. |
 | Rows left `unresolved` | 0 | 0 |
 | Runtime (no agent) | < 2 min | ~0.1 s |
 

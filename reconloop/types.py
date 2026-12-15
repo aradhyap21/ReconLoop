@@ -59,6 +59,7 @@ CategoryCode = Literal[
 ResolvedBy = Literal[
     "exact",
     "tolerance",
+    "deduction",
     "refund_tracer",
     "state_classifier",
     "agent",
@@ -67,6 +68,7 @@ ResolvedBy = Literal[
 
 - ``exact``            — UTR lookup + exact net-amount match.
 - ``tolerance``        — UTR lookup + ±1–2 paise tolerance match.
+- ``deduction``        — UTR lookup + shortfall equal to one duplicated fee or GST.
 - ``refund_tracer``    — Cross-period refund search (N+1 / N+2).
 - ``state_classifier`` — Triage rules (pending / disputed / data_insufficient).
 - ``agent``            — Claude API reasoning layer.

@@ -7,7 +7,7 @@ This module serialises a list of :class:`OutputRecord` objects to
 Key responsibilities
 ---------------------
 - Assign ``confidence=1.0`` for deterministic layers (``exact``,
-  ``tolerance``, ``refund_tracer``, ``state_classifier``).
+  ``tolerance``, ``deduction``, ``refund_tracer``, ``state_classifier``).
 - Preserve the agent-returned confidence for ``resolved_by="agent"``.
 - Apply the *unresolved fallback*: any record with
   ``resolution="unresolved"`` is written with ``confidence=0.0``,
@@ -28,7 +28,7 @@ from typing import Literal
 # ---------------------------------------------------------------------------
 
 _DETERMINISTIC_LAYERS: frozenset[str] = frozenset(
-    {"exact", "tolerance", "refund_tracer", "state_classifier"}
+    {"exact", "tolerance", "deduction", "refund_tracer", "state_classifier"}
 )
 
 
@@ -57,7 +57,7 @@ class OutputRecord:
     confidence: float
     category: str
     rationale: str
-    resolved_by: Literal["exact", "tolerance", "refund_tracer", "state_classifier", "agent"]
+    resolved_by: Literal["exact", "tolerance", "deduction", "refund_tracer", "state_classifier", "agent"]
 
 
 # ---------------------------------------------------------------------------
@@ -75,7 +75,7 @@ def write_output(records: list[OutputRecord], path: Path) -> None:
        is rewritten with ``confidence=0.0``, ``matched_bank_row=None``, and
        ``category="UNEXPLAINED"``.
     2. **Confidence assignment** — if ``resolved_by`` is one of the
-       deterministic layers (``exact``, ``tolerance``, ``refund_tracer``,
+       deterministic layers (``exact``, ``tolerance``, ``deduction``, ``refund_tracer``,
        ``state_classifier``), ``confidence`` is set to ``1.0`` (except for
        unresolved records, which keep ``0.0``).  For
        ``resolved_by="agent"`` the record's own confidence value is kept.
