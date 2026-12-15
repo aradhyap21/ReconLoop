@@ -21,7 +21,7 @@ Design rules:
 from __future__ import annotations
 
 from data.loader import BankRow, SettlementRow
-from matcher.exact import BatchResolution
+from matcher.exact import BatchResolution, settled_payment_rows
 
 
 # ---------------------------------------------------------------------------
@@ -89,8 +89,9 @@ def run_tolerance_pass(
             still_residual.append(settlement_id)
             continue
 
-        # Step 2: net credit amount for the batch
-        net: int = sum(row.amount - row.fee - row.tax for row in rows)
+        # Step 2: net credit amount over the settled payment rows
+        paid = settled_payment_rows(rows)
+        net: int = sum(row.amount - row.fee - row.tax for row in paid)
 
         # Step 3: shared settlement_utr (all rows in a batch use the same value)
         settlement_utr: str | None = rows[0].settlement_utr
@@ -100,7 +101,7 @@ def run_tolerance_pass(
 
         # Step 4: look up the bank row
         bank_row = bank_index.get(settlement_utr)
-        if bank_row is None:
+        if bank_row is None or not paid:
             still_residual.append(settlement_id)
             continue
 
@@ -112,7 +113,7 @@ def run_tolerance_pass(
                     settlement_id=settlement_id,
                     bank_utr=settlement_utr,
                     pass_name="tolerance",
-                    rows=[row.entity_id for row in rows],
+                    rows=[row.entity_id for row in paid],
                     category="ROUNDING",
                 )
             )

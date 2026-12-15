@@ -132,7 +132,7 @@ def bank_row_strategy(draw: st.DrawFn, credit_amount: int | None = None) -> Bank
         value_date=draw(_date_strategy),
         narration=draw(_safe_text),
         utr=draw(_safe_text),
-        credit_amount=amount,
+        credit_amount=-amount,
     )
 
 
@@ -182,8 +182,8 @@ class TestProperty7RefundTracerPeriodSelection:
         batches = {settlement_id: [row]}
 
         bank_rows_by_period = {
-            1: [_make_bank_row(utr=utr_n1, credit_amount=amount, value_date=date_n1)],
-            2: [_make_bank_row(utr=utr_n2, credit_amount=amount, value_date=date_n2)],
+            1: [_make_bank_row(utr=utr_n1, credit_amount=-amount, value_date=date_n1)],
+            2: [_make_bank_row(utr=utr_n2, credit_amount=-amount, value_date=date_n2)],
         }
         consumed_utrs: set[str] = set()
 
@@ -230,7 +230,7 @@ class TestProperty7RefundTracerPeriodSelection:
 
         # Build multiple bank rows in period 1 with the matching amount but different dates
         bank_rows_n1 = [
-            _make_bank_row(utr=f"UTR_EVD_{i}", credit_amount=amount, value_date=d)
+            _make_bank_row(utr=f"UTR_EVD_{i}", credit_amount=-amount, value_date=d)
             for i, d in enumerate(dates)
         ]
         bank_rows_by_period: dict[int, list[BankRow]] = {1: bank_rows_n1}
@@ -280,8 +280,8 @@ class TestProperty7RefundTracerPeriodSelection:
 
         wrong_amount = amount + 9999  # ensures no match in period 1
         bank_rows_by_period = {
-            1: [_make_bank_row(utr="UTR_N1_WRONG", credit_amount=wrong_amount)],
-            2: [_make_bank_row(utr="UTR_N2_RIGHT", credit_amount=amount, value_date=date_n2)],
+            1: [_make_bank_row(utr="UTR_N1_WRONG", credit_amount=-wrong_amount)],
+            2: [_make_bank_row(utr="UTR_N2_RIGHT", credit_amount=-amount, value_date=date_n2)],
         }
         consumed_utrs: set[str] = set()
 
@@ -334,7 +334,7 @@ class TestProperty8RefundTracerNonInterferenceAndNoReuse:
 
         # Only matching bank row has a pre-consumed UTR
         bank_rows_by_period = {
-            1: [_make_bank_row(utr=pre_utr, credit_amount=amount)],
+            1: [_make_bank_row(utr=pre_utr, credit_amount=-amount)],
         }
         # Pre-populate consumed_utrs with that UTR
         consumed_utrs = {pre_utr}
@@ -386,7 +386,7 @@ class TestProperty8RefundTracerNonInterferenceAndNoReuse:
             bank_rows_n1.append(
                 _make_bank_row(
                     utr=utr,
-                    credit_amount=amount,
+                    credit_amount=-amount,
                     value_date=date(2024, 1, i + 1),
                 )
             )
@@ -430,7 +430,7 @@ class TestProperty8RefundTracerNonInterferenceAndNoReuse:
             sid: [_make_settlement_row(entity_id=eid, type_="refund", amount=amount, settlement_id=sid)]
         }
         bank_rows_by_period: dict[int, list[BankRow]] = {
-            1: [_make_bank_row(utr=new_utr, credit_amount=amount)]
+            1: [_make_bank_row(utr=new_utr, credit_amount=-amount)]
         }
 
         resolved, _ = run_refund_tracer([sid], batches, bank_rows_by_period, consumed_utrs)
@@ -468,8 +468,8 @@ class TestRunRefundTracerPeriodPreference:
         )
         batches = {sid: [row]}
         bank_rows_by_period = {
-            1: [_make_bank_row(utr="UTR_N1", credit_amount=amount, value_date=date(2024, 2, 5))],
-            2: [_make_bank_row(utr="UTR_N2", credit_amount=amount, value_date=date(2024, 2, 1))],
+            1: [_make_bank_row(utr="UTR_N1", credit_amount=-amount, value_date=date(2024, 2, 5))],
+            2: [_make_bank_row(utr="UTR_N2", credit_amount=-amount, value_date=date(2024, 2, 1))],
         }
         consumed_utrs: set[str] = set()
 
@@ -498,8 +498,8 @@ class TestRunRefundTracerPeriodPreference:
         )
         batches = {sid: [row]}
         bank_rows_by_period = {
-            1: [_make_bank_row(utr="UTR_WRONG", credit_amount=amount + 1)],
-            2: [_make_bank_row(utr="UTR_N2", credit_amount=amount)],
+            1: [_make_bank_row(utr="UTR_WRONG", credit_amount=-(amount + 1))],
+            2: [_make_bank_row(utr="UTR_N2", credit_amount=-amount)],
         }
         consumed_utrs: set[str] = set()
 
@@ -529,9 +529,9 @@ class TestRunRefundTracerValueDateSelection:
         batches = {sid: [row]}
         bank_rows_by_period = {
             1: [
-                _make_bank_row(utr="UTR_LATE",  credit_amount=amount, value_date=date(2024, 3, 10)),
-                _make_bank_row(utr="UTR_EARLY", credit_amount=amount, value_date=date(2024, 1, 5)),
-                _make_bank_row(utr="UTR_MID",   credit_amount=amount, value_date=date(2024, 2, 15)),
+                _make_bank_row(utr="UTR_LATE",  credit_amount=-amount, value_date=date(2024, 3, 10)),
+                _make_bank_row(utr="UTR_EARLY", credit_amount=-amount, value_date=date(2024, 1, 5)),
+                _make_bank_row(utr="UTR_MID",   credit_amount=-amount, value_date=date(2024, 2, 15)),
             ]
         }
         consumed_utrs: set[str] = set()
@@ -558,8 +558,8 @@ class TestRunRefundTracerValueDateSelection:
         batches = {sid: [row]}
         bank_rows_by_period = {
             1: [
-                _make_bank_row(utr="UTR_A", credit_amount=amount, value_date=same_date),
-                _make_bank_row(utr="UTR_B", credit_amount=amount, value_date=same_date),
+                _make_bank_row(utr="UTR_A", credit_amount=-amount, value_date=same_date),
+                _make_bank_row(utr="UTR_B", credit_amount=-amount, value_date=same_date),
             ]
         }
         consumed_utrs: set[str] = set()
@@ -586,7 +586,7 @@ class TestRunRefundTracerNoReuse:
         batches = {sid1: [row1], sid2: [row2]}
         # Only one bank row in N+1 that matches both
         bank_rows_by_period = {
-            1: [_make_bank_row(utr="UTR_SHARED", credit_amount=amount)]
+            1: [_make_bank_row(utr="UTR_SHARED", credit_amount=-amount)]
         }
         consumed_utrs: set[str] = set()
 
@@ -611,8 +611,8 @@ class TestRunRefundTracerNoReuse:
         batches = {sid1: [row1], sid2: [row2]}
         bank_rows_by_period = {
             1: [
-                _make_bank_row(utr="UTR_A", credit_amount=amount, value_date=date(2024, 1, 1)),
-                _make_bank_row(utr="UTR_B", credit_amount=amount, value_date=date(2024, 1, 2)),
+                _make_bank_row(utr="UTR_A", credit_amount=-amount, value_date=date(2024, 1, 1)),
+                _make_bank_row(utr="UTR_B", credit_amount=-amount, value_date=date(2024, 1, 2)),
             ]
         }
         consumed_utrs: set[str] = set()
@@ -665,7 +665,7 @@ class TestRunRefundTracerResidualHandling:
         batches = {sid: [row]}
         # Provide a matching bank row — but it should NOT be used for a payment row
         bank_rows_by_period = {
-            1: [_make_bank_row(utr="UTR_PAY", credit_amount=amount)]
+            1: [_make_bank_row(utr="UTR_PAY", credit_amount=-amount)]
         }
         consumed_utrs: set[str] = set()
 
@@ -696,7 +696,7 @@ class TestRunRefundTracerResidualHandling:
         )
         batches = {sid: [refund_row, payment_row]}
         bank_rows_by_period = {
-            1: [_make_bank_row(utr="UTR_MIX", credit_amount=amount)]
+            1: [_make_bank_row(utr="UTR_MIX", credit_amount=-amount)]
         }
         consumed_utrs: set[str] = set()
 
@@ -722,7 +722,7 @@ class TestRunRefundTracerResidualHandling:
         batches = {sid: [row]}
         # Bank row with different amount
         bank_rows_by_period = {
-            1: [_make_bank_row(utr="UTR_WRONG", credit_amount=amount + 1)]
+            1: [_make_bank_row(utr="UTR_WRONG", credit_amount=-(amount + 1))]
         }
         consumed_utrs: set[str] = set()
 
@@ -776,7 +776,7 @@ class TestRunRefundTracerEdgeCases:
         )
         batches = {sid: [row]}
         bank_rows_by_period = {
-            2: [_make_bank_row(utr="UTR_FIELDS", credit_amount=amount)]
+            2: [_make_bank_row(utr="UTR_FIELDS", credit_amount=-amount)]
         }
         consumed_utrs: set[str] = set()
 
@@ -803,8 +803,8 @@ class TestRunRefundTracerEdgeCases:
         batches = {sid: [row]}
         bank_rows_by_period = {
             1: [
-                _make_bank_row(utr="UTR_CONSUMED", credit_amount=amount, value_date=date(2024, 1, 1)),
-                _make_bank_row(utr="UTR_FREE",     credit_amount=amount, value_date=date(2024, 1, 5)),
+                _make_bank_row(utr="UTR_CONSUMED", credit_amount=-amount, value_date=date(2024, 1, 1)),
+                _make_bank_row(utr="UTR_FREE",     credit_amount=-amount, value_date=date(2024, 1, 5)),
             ]
         }
         consumed_utrs = {"UTR_CONSUMED"}

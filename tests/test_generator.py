@@ -150,33 +150,26 @@ class TestProperty2GeneratorStructuralInvariants:
                     f"Present columns: {list(actual_columns)}"
                 )
 
-            # 3. At least 3 rows with rounding drift
-            #    Rounding drift: a row's fee or tax deviates from the pure
-            #    computation (fee = int(amount * 0.02), tax = int(fee * 0.18))
-            #    by ±1 or ±2 paise.  The generator applies drift directly to
-            #    the fee/tax fields written to the CSV.
-            def _pure_fee(amount: int) -> int:
-                return int(amount * 0.02)
-
-            def _pure_tax(fee: int) -> int:
-                return int(fee * 0.18)
-
-            rounding_drift_rows = 0
+            # 3. At least 3 rounding-drift batches.  Drift is injected on the
+            #    bank side: credit_amount differs from the batch's settled
+            #    payment net by 1 or 2 paise.
+            with (output_dir / "bank_statement.csv").open(encoding="utf-8", newline="") as fh:
+                bank_by_utr = {b["utr"]: int(b["credit_amount"]) for b in csv.DictReader(fh)}
+            nets: dict[str, int] = {}
+            utr_of: dict[str, str] = {}
             for row in settlement_rows:
-                amount = int(row["amount"])
-                fee = int(row["fee"])
-                tax = int(row["tax"])
-                pure_fee = _pure_fee(amount)
-                pure_tax = _pure_tax(pure_fee)
-                fee_drift = abs(fee - pure_fee)
-                tax_drift = abs(tax - pure_tax)
-                if fee_drift in (1, 2) or tax_drift in (1, 2):
-                    rounding_drift_rows += 1
-
-            assert rounding_drift_rows >= 3, (
-                f"seed={seed}: expected at least 3 rows with rounding drift, "
-                f"found {rounding_drift_rows}. "
-                f"(Drift detected by comparing CSV fee/tax to pure formula values.)"
+                if row["type"] == "payment" and row["on_hold"] == "false":
+                    nets[row["settlement_id"]] = nets.get(row["settlement_id"], 0) + (
+                        int(row["amount"]) - int(row["fee"]) - int(row["tax"])
+                    )
+                utr_of[row["settlement_id"]] = row["settlement_utr"]
+            rounding_drift_batches = sum(
+                1 for sid, net in nets.items()
+                if utr_of[sid] in bank_by_utr and abs(bank_by_utr[utr_of[sid]] - net) in (1, 2)
+            )
+            assert rounding_drift_batches >= 3, (
+                f"seed={seed}: expected at least 3 rounding-drift batches, "
+                f"found {rounding_drift_batches}."
             )
 
             # 4. At least 2 cross-period refund rows (type == "refund")
@@ -213,14 +206,12 @@ class TestProperty3BankStatementAmountInvariant:
     """Property 3: Bank Statement Amount Invariant.
 
     For every settlement_id batch in settlement_report.csv, the corresponding
-    bank_statement.csv credit_amount must equal:
-        Σ(amount) - Σ(fee + tax) - Σ(refund_amounts)
-    in paise (integer arithmetic, no rounding).
+    bank_statement.csv credit_amount must equal Σ(amount − fee − tax) over the
+    batch's settled payment rows (on-hold rows are not paid out; refunds are
+    deducted by separate negative adjustment rows in period N+1 / N+2).
 
-    Note: rounding-drift batches are excluded from this invariant because
-    the generator intentionally injects a ±1-2 paise discrepancy into
-    those batches' bank entries to simulate real-world fee-rounding variance.
-    Only batches without drift must satisfy the formula exactly.
+    Exceptions: rounding-drift batches differ by exactly 1–2 paise, and the
+    single agent-case batch is short by exactly its GST amount.
 
     Validates: Requirements 1.3
     """
@@ -276,22 +267,26 @@ class TestProperty3BankStatementAmountInvariant:
                 if utr not in bank_by_utr:
                     continue
 
-                # Compute expected credit_amount from formula
-                sum_amount = sum(int(r["amount"]) for r in batch)
-                sum_fee_tax = sum(int(r["fee"]) + int(r["tax"]) for r in batch)
-                sum_refund = sum(
-                    int(r["amount"]) for r in batch if r["type"] == "refund"
+                # Expected credit = settled payment net (refunds are deducted by
+                # separate adjustment rows; on-hold rows are not paid out).
+                expected = sum(
+                    int(r["amount"]) - int(r["fee"]) - int(r["tax"])
+                    for r in batch
+                    if r["type"] == "payment" and r["on_hold"] == "false"
                 )
-                expected = sum_amount - sum_fee_tax - sum_refund
                 actual = bank_by_utr[utr]
-
-                # The invariant: actual credit_amount must equal the formula value
-                # exactly.  The generator's rounding drift is applied to the fee/tax
-                # fields in the CSV itself — so the bank entry is computed from those
-                # same (possibly drifted) values.  The formula therefore always holds
-                # exactly when applied to the CSV data.
+                # Rounding-drift batches differ by exactly 1–2 paise, and the
+                # single agent case is short by its GST amount.
+                if actual != expected:
+                    gst = sum(int(r["tax"]) for r in batch)
+                    assert abs(actual - expected) in (1, 2) or (
+                        len(batch) == 1 and expected - actual == gst
+                    ), (
+                        f"seed={seed}, settlement_id={sid!r}: credit {actual} vs net {expected}"
+                    )
+                    continue
                 assert actual == expected, (
                     f"seed={seed}, settlement_id={sid!r}, utr={utr!r}: "
                     f"bank credit_amount={actual} but "
-                    f"Σ(amount)-Σ(fee+tax)-Σ(refunds)={expected}."
+                    f"settled payment net={expected}."
                 )

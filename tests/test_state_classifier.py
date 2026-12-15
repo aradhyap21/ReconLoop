@@ -819,3 +819,45 @@ class TestMissingEntityId:
         )
         assert "pay_GHOST" in unresolved
         assert len(classified) == 0
+
+
+class TestAsOfAndTruncatedUtr:
+    """Reconciliation-date (as_of) pending rule and truncated-UTR detection."""
+
+    def _classify(self, row: SettlementRow, **kwargs: Any) -> tuple[list[ClassifiedRow], list[str]]:
+        return run_state_classifier(
+            [row.entity_id], {row.entity_id: row}, {row.settlement_id: [row]}, set(), **kwargs
+        )
+
+    def test_pending_uses_as_of_date(self) -> None:
+        row = _make_row(method="upi", created_at=datetime(2024, 1, 22, 10, tzinfo=UTC))
+        classified, _ = self._classify(row, as_of=date(2024, 1, 23))
+        assert classified[0].category == "PENDING_SETTLEMENT"
+        assert "as_of=2024-01-23" in classified[0].rationale
+
+    def test_not_pending_after_window_as_of(self) -> None:
+        row = _make_row(method="upi", created_at=datetime(2024, 1, 22, 10, tzinfo=UTC))
+        classified, unresolved = self._classify(row, as_of=date(2024, 2, 1))
+        assert classified == [] and unresolved == [row.entity_id]
+
+    def test_settled_row_is_never_pending(self) -> None:
+        created = datetime(2024, 1, 22, 10, tzinfo=UTC)
+        row = _make_row(method="upi", created_at=created, settled_at=created + timedelta(days=1))
+        classified, unresolved = self._classify(row, as_of=date(2024, 1, 22))
+        assert classified == [] and unresolved == [row.entity_id]
+
+    def test_truncated_utr_is_data_insufficient(self) -> None:
+        row = _make_row(settlement_utr="UTRAB12")
+        classified, _ = self._classify(
+            row, as_of=date(2024, 2, 1), bank_utrs={"UTRAB12XXXXXXXX", "UTRAB12YYYYYYYY", "UTRZZ"}
+        )
+        assert classified[0].category == "DATA_INSUFFICIENT"
+        assert "truncated" in classified[0].rationale
+        assert "UTRAB12XXXXXXXX" in classified[0].rationale
+
+    def test_unknown_non_prefix_utr_goes_to_agent(self) -> None:
+        row = _make_row(settlement_utr="UTRNOPE")
+        classified, unresolved = self._classify(
+            row, as_of=date(2024, 2, 1), bank_utrs={"UTRAB12XXXXXXXX"}
+        )
+        assert classified == [] and unresolved == [row.entity_id]

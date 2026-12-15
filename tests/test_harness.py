@@ -22,7 +22,25 @@ from eval.harness import MetricsReport, evaluate
 # Hypothesis strategies
 # ---------------------------------------------------------------------------
 
-RESOLUTION_VALUES = ["matched", "pending", "exception", "unresolved", "data_insufficient"]
+# Ground-truth vocabulary
+RESOLUTION_VALUES = ["matched", "pending", "disputed", "data_insufficient", "unexplained"]
+
+# Pipeline output (resolution, category) pairs and the ground-truth label each
+# one canonicalises to.
+PREDICTION_VALUES: dict[str, tuple[str, str]] = {
+    "matched": ("matched", "ROUNDING"),
+    "pending": ("pending", "PENDING_SETTLEMENT"),
+    "disputed": ("exception", "DISPUTED"),
+    "data_insufficient": ("exception", "DATA_INSUFFICIENT"),
+    "unexplained": ("exception", "UNEXPLAINED"),
+    "unresolved": ("unresolved", "UNEXPLAINED"),
+}
+
+
+def _make_prediction(entity_id: str, label: str) -> dict[str, Any]:
+    """Output record whose canonical label is *label*."""
+    resolution, category = PREDICTION_VALUES[label]
+    return _make_output_record(entity_id, resolution, category=category)
 
 
 @st.composite
@@ -35,7 +53,7 @@ def prediction_strategy(draw: st.DrawFn) -> dict[str, str]:
             alphabet=st.characters(whitelist_categories=("Ll", "Lu", "Nd")),
         )
     )
-    predicted = draw(st.sampled_from(RESOLUTION_VALUES))
+    predicted = draw(st.sampled_from(sorted(PREDICTION_VALUES)))
     actual = draw(st.sampled_from(RESOLUTION_VALUES))
     return {"entity_id": entity_id, "predicted": predicted, "actual": actual}
 
@@ -133,7 +151,7 @@ def test_property_19_evaluation_metric_formulas(
         p["entity_id"]: _make_gt_entry(p["actual"]) for p in unique_preds
     }
     output_records: list[dict[str, Any]] = [
-        _make_output_record(p["entity_id"], p["predicted"]) for p in unique_preds
+        _make_prediction(p["entity_id"], p["predicted"]) for p in unique_preds
     ]
 
     # First-principles calculations
@@ -205,8 +223,8 @@ def overlap_strategy(draw: st.DrawFn) -> tuple[
 
         include_in_output = draw(st.booleans())
         if include_in_output:
-            predicted = draw(st.sampled_from(RESOLUTION_VALUES))
-            output_records.append(_make_output_record(eid, predicted))
+            predicted = draw(st.sampled_from(sorted(PREDICTION_VALUES)))
+            output_records.append(_make_prediction(eid, predicted))
             if predicted != actual:
                 mismatch_ids.add(eid)
         else:
@@ -484,12 +502,14 @@ def test_unit_all_correct_no_confusion_cases() -> None:
     gt = {
         "pay_a": _make_gt_entry("matched", "UTR001"),
         "pay_b": _make_gt_entry("pending"),
-        "pay_c": _make_gt_entry("exception"),
+        "pay_c": _make_gt_entry("unexplained"),
+        "pay_d": _make_gt_entry("disputed"),
     }
     output = [
         _make_output_record("pay_a", "matched", matched_bank_row="UTR001"),
         _make_output_record("pay_b", "pending"),
         _make_output_record("pay_c", "exception"),
+        _make_output_record("pay_d", "exception", category="DISPUTED"),
     ]
 
     report, _ = _run_evaluate(gt, output)
@@ -560,3 +580,39 @@ def test_unit_empty_output_all_missing() -> None:
 
     for case in report.confusion_cases:
         assert case["predicted"] == "missing"
+
+
+def test_unit_canonical_label_mapping() -> None:
+    """Output (resolution, category) pairs map onto the ground-truth vocabulary."""
+    from eval.harness import canonical_label
+
+    assert canonical_label("matched", "ROUNDING") == "matched"
+    assert canonical_label("pending", "PENDING_SETTLEMENT") == "pending"
+    assert canonical_label("exception", "DISPUTED") == "disputed"
+    assert canonical_label("exception", "DATA_INSUFFICIENT") == "data_insufficient"
+    assert canonical_label("exception", "PENDING_SETTLEMENT") == "pending"
+    assert canonical_label("exception", "UNEXPLAINED") == "unexplained"
+    assert canonical_label("exception", None) == "unexplained"
+    assert canonical_label("unresolved", "UNEXPLAINED") == "unresolved"
+    assert canonical_label("disputed") == "disputed"
+
+
+def test_unit_matched_with_wrong_utr_is_false_positive() -> None:
+    """A matched prediction pointing at the wrong bank row is incorrect (FP)."""
+    gt = {
+        "pay_1": _make_gt_entry("matched", "UTR001"),
+        "pay_2": _make_gt_entry("matched", "UTR002"),
+    }
+    output = [
+        _make_output_record("pay_1", "matched", matched_bank_row="UTR001"),
+        _make_output_record("pay_2", "matched", matched_bank_row="UTR999"),
+    ]
+
+    report, _ = _run_evaluate(gt, output)
+
+    assert report.match_rate == 0.5
+    assert report.precision == 0.5
+    assert report.recall == 1.0
+    assert report.confusion_cases == [
+        {"entity_id": "pay_2", "predicted": "matched (wrong UTR)", "actual": "matched"}
+    ]

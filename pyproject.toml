@@ -1,6 +1,15 @@
 [build-system]
 requires = ["setuptools>=68.0", "wheel"]
-build-backend = "setuptools.backends.legacy:build"
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reconloop"
+version = "1.0.0"
+description = "Settlement reconciliation agent: deterministic matching plus a Claude reasoning layer"
+requires-python = ">=3.11"
+
+[tool.setuptools]
+packages = ["shared", "data", "matcher", "agent", "eval", "dashboard"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -8,6 +17,11 @@ addopts = "--tb=short -q"
 python_files = "test_*.py"
 python_classes = "Test*"
 python_functions = "test_*"
+filterwarnings = [
+    # Streamlit 1.38 calls an Altair theme API that Altair 5.5 deprecates
+    "ignore:.*alt.themes.*:DeprecationWarning",
+    "ignore::altair.utils.deprecation.AltairDeprecationWarning",
+]
 
 [tool.mypy]
 python_version = "3.11"

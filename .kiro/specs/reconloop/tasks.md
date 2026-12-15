@@ -32,7 +32,7 @@ and/or design properties it satisfies.
   - _Requirements: 9.2, 9.4, 9.5_
 
 - [x] 2. Data layer — loader (`data/loader.py`)
-  - [-] 2.1 Implement `data/loader.py` with `SettlementRow`, `BankRow`, `GroundTruthEntry`
+  - [x] 2.1 Implement `data/loader.py` with `SettlementRow`, `BankRow`, `GroundTruthEntry`
     dataclasses and the three loader functions: `load_settlement_report()`,
     `load_bank_statement()`, `load_ground_truth()`.
     - Parse timestamps with `datetime.fromisoformat()`, paise amounts with
@@ -44,7 +44,7 @@ and/or design properties it satisfies.
       function; zero bare-except clauses.
     - _Requirements: 10.1, 10.2, 10.3, 10.4, 9.1, 9.6_
 
-  - [~] 2.2 Write property test for serialization round-trip (P21)
+  - [x] 2.2 Write property test for serialization round-trip (P21)
     - **Property 21: Serialization Round-Trip**
     - Use `@st.composite` to build arbitrary `SettlementRow` objects; serialize to CSV
       and parse back; assert all fields equal originals with correct Python types.
@@ -54,7 +54,7 @@ and/or design properties it satisfies.
     - `settings(max_examples=100)`
     - **Validates: Requirements 10.1, 10.2, 10.4**
 
-  - [~] 2.3 Write property test for parse error propagation (P22)
+  - [x] 2.3 Write property test for parse error propagation (P22)
     - **Property 22: Parse Error Propagation**
     - Generate valid `SettlementRow` dicts via Hypothesis then inject a bad-field value
       into one field; assert `load_settlement_report()` raises `ValueError` containing
@@ -63,7 +63,7 @@ and/or design properties it satisfies.
     - `settings(max_examples=100)`
     - **Validates: Requirements 10.3**
 
-  - [~] 2.4 Write unit tests for `data/loader.py` (`tests/test_loader.py`)
+  - [x] 2.4 Write unit tests for `data/loader.py` (`tests/test_loader.py`)
     - Test happy-path CSV load with known fixture rows.
     - Test null handling (empty CSV string → `None`, JSON `null` → `None`).
     - Test `ValueError` on malformed datetime, non-integer amount, non-boolean flag.
@@ -71,7 +71,7 @@ and/or design properties it satisfies.
     - _Requirements: 9.3_
 
 - [x] 3. Data layer — generator (`data/generator.py`)
-  - [-] 3.1 Implement `data/generator.py` `generate(seed, output_dir)` function and CLI
+  - [x] 3.1 Implement `data/generator.py` `generate(seed, output_dir)` function and CLI
     (`--seed <N>`) producing `settlement_report.csv`, `bank_statement.csv`,
     `route_payouts.csv`, and `ground_truth.json`.
     - Seed both `random` and `numpy.random` with the provided seed.
@@ -85,7 +85,7 @@ and/or design properties it satisfies.
     - Validate CLI: `--seed` must accept integer `N` in `[0, 2³²−1]`.
     - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 9.1_
 
-  - [~] 3.2 Write property test for seed reproducibility (P1)
+  - [x] 3.2 Write property test for seed reproducibility (P1)
     - **Property 1: Seed Reproducibility**
     - For arbitrary integer seed in `[0, 2^32-1]`, call `generate(seed, dir_a)` and
       `generate(seed, dir_b)` in separate temp dirs; assert all three output files are
@@ -95,7 +95,7 @@ and/or design properties it satisfies.
     - `settings(max_examples=100)`
     - **Validates: Requirements 1.1**
 
-  - [~] 3.3 Write property test for generator structural invariants (P2)
+  - [x] 3.3 Write property test for generator structural invariants (P2)
     - **Property 2: Generator Output Structural Invariants**
     - For arbitrary seed, assert: row count in [150, 300]; all 17 column names present;
       ≥ 3 rounding-drift rows; ≥ 2 cross-period refund rows; ≥ 1 null `settlement_utr`;
@@ -105,7 +105,7 @@ and/or design properties it satisfies.
     - `settings(max_examples=100)`
     - **Validates: Requirements 1.2, 1.5, 1.6**
 
-  - [~] 3.4 Write property test for bank statement amount invariant (P3)
+  - [x] 3.4 Write property test for bank statement amount invariant (P3)
     - **Property 3: Bank Statement Amount Invariant**
     - For arbitrary seed, for every `settlement_id` batch assert:
       `bank_credit_amount == Σ(amount) − Σ(fee+tax) − Σ(refund_amounts)` in paise.
@@ -114,7 +114,7 @@ and/or design properties it satisfies.
     - **Validates: Requirements 1.3**
 
 - [x] 4. Deterministic matcher — exact pass (`matcher/exact.py`)
-  - [~] 4.1 Implement `matcher/exact.py`: `BatchResolution` dataclass, duplicate-UTR pre-pass
+  - [x] 4.1 Implement `matcher/exact.py`: `BatchResolution` dataclass, duplicate-UTR pre-pass
     that flags affected batches as `DATA_INSUFFICIENT`, and `run_exact_pass()`.
     - Build `bank_index` only from UTRs that appear exactly once.
     - `net = Σ(amount − fee − tax)` per batch; match if `bank_row.credit_amount == net`.
@@ -123,7 +123,7 @@ and/or design properties it satisfies.
     - Add full type hints and docstrings; no bare-except.
     - _Requirements: 2.1, 2.2, 2.4, 2.5, 2.6, 9.1, 9.6_
 
-  - [~] 4.2 Write property test for exact match correctness (P4)
+  - [x] 4.2 Write property test for exact match correctness (P4)
     - **Property 4: Exact Match Correctness**
     - Generate arbitrary batches and a bank index where some UTRs match amount exactly;
       assert every exactly-matched batch is in `resolved` with `pass_name="exact"` and
@@ -133,7 +133,7 @@ and/or design properties it satisfies.
     - `settings(max_examples=100)`
     - **Validates: Requirements 2.1, 2.2, 6.4**
 
-  - [~] 4.3 Write property test for duplicate UTR guard (P6)
+  - [x] 4.3 Write property test for duplicate UTR guard (P6)
     - **Property 6: Duplicate UTR Guard**
     - Generate bank statements with two or more rows sharing the same UTR; assert none
       produce a `matched` resolution and the duplicate UTR is absent from `bank_index`.
@@ -142,7 +142,7 @@ and/or design properties it satisfies.
     - `settings(max_examples=100)`
     - **Validates: Requirements 2.6**
 
-  - [~] 4.4 Write unit tests for `matcher/exact.py` (`tests/test_exact.py`)
+  - [x] 4.4 Write unit tests for `matcher/exact.py` (`tests/test_exact.py`)
     - Test exact match with known UTR and amount.
     - Test residual when UTR absent from bank index.
     - Test duplicate UTR pre-pass flagging.
@@ -151,14 +151,14 @@ and/or design properties it satisfies.
     - _Requirements: 9.3_
 
 - [x] 5. Deterministic matcher — tolerance pass (`matcher/tolerance.py`)
-  - [~] 5.1 Implement `matcher/tolerance.py`: `run_tolerance_pass()` applied only to residual
+  - [x] 5.1 Implement `matcher/tolerance.py`: `run_tolerance_pass()` applied only to residual
     batches from exact pass; accept `|net − credit_amount| ∈ {1, 2}`; annotate with
     `category="ROUNDING"`, `pass_name="tolerance"`.
     - Must not touch any batch already resolved by exact pass.
     - Full type hints, docstrings, no bare-except.
     - _Requirements: 2.3, 2.4, 2.5, 9.1, 9.6_
 
-  - [~] 5.2 Write property test for tolerance match correctness (P5)
+  - [x] 5.2 Write property test for tolerance match correctness (P5)
     - **Property 5: Tolerance Match Correctness**
     - Generate arbitrary residual batches; for each batch inject drift of exactly 1 or 2
       paise; assert all resolve as `matched` with `category="ROUNDING"` and
@@ -169,7 +169,7 @@ and/or design properties it satisfies.
     - `settings(max_examples=100)`
     - **Validates: Requirements 2.3, 2.4, 6.4**
 
-  - [~] 5.3 Write unit tests for `matcher/tolerance.py` (`tests/test_tolerance.py`)
+  - [x] 5.3 Write unit tests for `matcher/tolerance.py` (`tests/test_tolerance.py`)
     - Test drift=1, drift=2 both resolve correctly.
     - Test drift=3 does NOT resolve.
     - Test exact-pass exclusion: pre-resolved batch not re-processed.
@@ -177,7 +177,7 @@ and/or design properties it satisfies.
     - _Requirements: 9.3_
 
 - [x] 6. Cross-period refund tracer (`matcher/refund_tracer.py`)
-  - [~] 6.1 Implement `matcher/refund_tracer.py`: `RefundTraceResolution` dataclass and
+  - [x] 6.1 Implement `matcher/refund_tracer.py`: `RefundTraceResolution` dataclass and
     `run_refund_tracer()`.
     - For each residual batch, identify `type=="refund"` rows and expected deduction.
     - Search `bank_rows_by_period[N+1]` then `[N+2]`; select earliest period then earliest
@@ -187,7 +187,7 @@ and/or design properties it satisfies.
     - Full type hints, docstrings, no bare-except.
     - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5, 9.1, 9.6_
 
-  - [~] 6.2 Write property test for refund tracer period selection (P7)
+  - [x] 6.2 Write property test for refund tracer period selection (P7)
     - **Property 7: Refund Tracer Period Selection**
     - Generate unresolved refund rows with matching bank rows in N+1 and/or N+2; assert
       the tracer always selects N+1 before N+2 and earliest `value_date` within a period;
@@ -197,7 +197,7 @@ and/or design properties it satisfies.
     - `settings(max_examples=100)`
     - **Validates: Requirements 3.1, 3.2, 6.4**
 
-  - [~] 6.3 Write property test for refund tracer non-interference and no-reuse (P8)
+  - [x] 6.3 Write property test for refund tracer non-interference and no-reuse (P8)
     - **Property 8: Refund Tracer Non-Interference and No-Reuse**
     - Pre-populate `consumed_utrs` with already-resolved UTRs; run tracer; assert none of
       those UTRs appear in tracer output. Assert every `matched_bank_row` UTR value across
@@ -206,7 +206,7 @@ and/or design properties it satisfies.
     - `settings(max_examples=100)`
     - **Validates: Requirements 3.4, 3.5**
 
-  - [~] 6.4 Write unit tests for `matcher/refund_tracer.py` (`tests/test_refund_tracer.py`)
+  - [x] 6.4 Write unit tests for `matcher/refund_tracer.py` (`tests/test_refund_tracer.py`)
     - Test N+1 preferred over N+2 when both have matching rows.
     - Test earliest `value_date` selected within same period.
     - Test consumed UTR not reused for second refund row.
@@ -214,11 +214,11 @@ and/or design properties it satisfies.
     - Achieve ≥ 80% line coverage on `matcher/refund_tracer.py`.
     - _Requirements: 9.3_
 
-- [~] 7. Checkpoint — core matchers
+- [x] 7. Checkpoint — core matchers
   - Ensure all tests pass, ask the user if questions arise.
 
 - [x] 8. State classifier (`matcher/state_classifier.py`)
-  - [~] 8.1 Implement `matcher/state_classifier.py`: `ClassifiedRow` dataclass and
+  - [x] 8.1 Implement `matcher/state_classifier.py`: `ClassifiedRow` dataclass and
     `run_state_classifier()`.
     - Apply triage in fixed order: `PENDING_SETTLEMENT` → `DISPUTED` → `DATA_INSUFFICIENT`;
       first match wins.
@@ -231,7 +231,7 @@ and/or design properties it satisfies.
     - Full type hints, docstrings, no bare-except.
     - _Requirements: 4.1, 4.2, 4.3, 4.4, 4.5, 4.6, 4.7, 9.1, 9.6_
 
-  - [~] 8.2 Write property test for state classifier triage rules (P9)
+  - [x] 8.2 Write property test for state classifier triage rules (P9)
     - **Property 9: State Classifier Triage Rules**
     - Generate rows satisfying each triage condition independently; assert the classifier
       assigns the correct `resolution` and `category` for each.
@@ -241,7 +241,7 @@ and/or design properties it satisfies.
     - `settings(max_examples=100)`
     - **Validates: Requirements 4.1, 4.2, 4.3**
 
-  - [~] 8.3 Write property test for state classifier rule ordering (P10)
+  - [x] 8.3 Write property test for state classifier rule ordering (P10)
     - **Property 10: State Classifier Rule Ordering**
     - Generate rows that simultaneously satisfy `PENDING_SETTLEMENT` and `DISPUTED`
       conditions; assert classifier always assigns `PENDING_SETTLEMENT` (first rule wins).
@@ -249,7 +249,7 @@ and/or design properties it satisfies.
     - `settings(max_examples=100)`
     - **Validates: Requirements 4.4**
 
-  - [~] 8.4 Write property test for state classifier output schema (P11)
+  - [x] 8.4 Write property test for state classifier output schema (P11)
     - **Property 11: State Classifier Output Schema**
     - For any row classified by `run_state_classifier()`, assert output record contains
       `entity_id` (str), `resolution` (one of `"pending"`, `"exception"`), `category`
@@ -258,7 +258,7 @@ and/or design properties it satisfies.
     - `settings(max_examples=100)`
     - **Validates: Requirements 4.5, 4.7**
 
-  - [~] 8.5 Write unit tests for `matcher/state_classifier.py`
+  - [x] 8.5 Write unit tests for `matcher/state_classifier.py`
     (`tests/test_state_classifier.py`)
     - Test UPI T+1 pending classification.
     - Test card T+2 with weekend extension.
@@ -269,7 +269,7 @@ and/or design properties it satisfies.
     - _Requirements: 9.3_
 
 - [x] 9. Agent tools (`agent/tools.py`)
-  - [~] 9.1 Implement `agent/tools.py` with `lookup_order()`, `lookup_dispute()`,
+  - [x] 9.1 Implement `agent/tools.py` with `lookup_order()`, `lookup_dispute()`,
     `compute_variance()` functions and a `ToolRegistry` dict mapping tool names to callables.
     - `lookup_order(order_id)` → order metadata dict (amount, currency, status, created_at,
       customer_email).
@@ -282,8 +282,8 @@ and/or design properties it satisfies.
     - Full type hints, docstrings.
     - _Requirements: 5.4, 9.1_
 
-- [ ] 10. Agent reasoning layer (`agent/agent.py`)
-  - [~] 10.1 Implement `agent/agent.py`: `AgentResolution` dataclass and `run_agent_layer()`.
+- [x] 10. Agent reasoning layer (`agent/agent.py`)
+  - [x] 10.1 Implement `agent/agent.py`: `AgentResolution` dataclass and `run_agent_layer()`.
     - Load `ANTHROPIC_API_KEY` from environment via `python-dotenv`; never hardcode.
     - Build candidate bank rows per case: `|value_date − created_at.date()| ≤ 3` days AND
       `|credit_amount − net| / net ≤ 0.02`.
@@ -299,7 +299,7 @@ and/or design properties it satisfies.
     - Full type hints, docstrings, no bare-except (catch named exception types only).
     - _Requirements: 5.1, 5.2, 5.3, 5.4, 5.5, 5.6, 5.7, 5.8, 5.9, 9.1, 9.6_
 
-  - [~] 10.2 Write property test for agent candidate filtering (P12)
+  - [x] 10.2 Write property test for agent candidate filtering (P12)
     - **Property 12: Agent Candidate Filtering**
     - Generate arbitrary transaction rows and lists of bank rows with varied dates and
       amounts; assert that `_build_candidates()` returns only rows where
@@ -308,7 +308,7 @@ and/or design properties it satisfies.
     - `settings(max_examples=100)`
     - **Validates: Requirements 5.3**
 
-  - [~] 10.3 Write property test for agent resolution schema (P13)
+  - [x] 10.3 Write property test for agent resolution schema (P13)
     - **Property 13: Agent Resolution Schema**
     - Mock the Anthropic client to return varied valid responses; assert every produced
       `AgentResolution` contains all six required fields with correct types and
@@ -318,7 +318,7 @@ and/or design properties it satisfies.
     - `settings(max_examples=100)`
     - **Validates: Requirements 5.5**
 
-  - [~] 10.4 Write property test for agent confidence threshold (P14)
+  - [x] 10.4 Write property test for agent confidence threshold (P14)
     - **Property 14: Agent Confidence Threshold**
     - Generate mocked API responses where raw confidence is in `[0.0, 0.699...]`; assert
       final `resolution` is always `"exception"` regardless of model's proposal.
@@ -327,7 +327,7 @@ and/or design properties it satisfies.
     - `settings(max_examples=100)`
     - **Validates: Requirements 5.6**
 
-  - [~] 10.5 Write property test for agent error handling (P15)
+  - [x] 10.5 Write property test for agent error handling (P15)
     - **Property 15: Agent Error Handling**
     - Parametrize over network error, timeout, and non-2xx HTTP error; assert output is
       `resolution="exception"`, `category="UNEXPLAINED"`, `confidence=0.0`,
@@ -336,7 +336,7 @@ and/or design properties it satisfies.
     - `settings(max_examples=100)`
     - **Validates: Requirements 5.8**
 
-  - [~] 10.6 Write property test for agent tool budget (P16)
+  - [x] 10.6 Write property test for agent tool budget (P16)
     - **Property 16: Agent Tool Budget**
     - Mock the API to always return a tool call (never resolve); assert loop terminates
       after exactly 10 tool calls and returns `resolution="exception"`,
@@ -345,7 +345,7 @@ and/or design properties it satisfies.
     - `settings(max_examples=100)`
     - **Validates: Requirements 5.9**
 
-  - [~] 10.7 Write unit tests for `agent/agent.py` and `agent/tools.py` (`tests/test_agent.py`)
+  - [x] 10.7 Write unit tests for `agent/agent.py` and `agent/tools.py` (`tests/test_agent.py`)
     - Test happy-path resolution with mocked Anthropic client returning high-confidence
       `matched` response.
     - Test confidence < 0.7 forces `exception`.
@@ -355,11 +355,11 @@ and/or design properties it satisfies.
     - Achieve ≥ 80% line coverage on `agent/agent.py` and `agent/tools.py`.
     - _Requirements: 9.3_
 
-- [~] 11. Checkpoint — agent layer
+- [x] 11. Checkpoint — agent layer
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 12. Output writer (`eval/output_writer.py`)
-  - [~] 12.1 Implement `eval/output_writer.py`: `OutputRecord` dataclass and `write_output()`.
+- [x] 12. Output writer (`eval/output_writer.py`)
+  - [x] 12.1 Implement `eval/output_writer.py`: `OutputRecord` dataclass and `write_output()`.
     - Write `reconciliation_output.json` as a JSON array (UTF-8, indent=2) with one record
       per transaction containing all seven required fields.
     - Assign `confidence=1.0` for `resolved_by` in `{"exact","tolerance","refund_tracer",
@@ -370,7 +370,7 @@ and/or design properties it satisfies.
     - Full type hints, docstrings.
     - _Requirements: 6.1, 6.2, 6.3, 6.4, 9.1_
 
-  - [~] 12.2 Write property test for output completeness and schema (P17)
+  - [x] 12.2 Write property test for output completeness and schema (P17)
     - **Property 17: Output Completeness and Schema**
     - Generate a dataset of N arbitrary `OutputRecord` objects; write and re-read; assert
       exactly N records with unique `entity_id` values, all seven fields present, no nulls
@@ -381,7 +381,7 @@ and/or design properties it satisfies.
     - `settings(max_examples=100)`
     - **Validates: Requirements 6.1, 6.2, 6.3**
 
-  - [~] 12.3 Write property test for confidence assignment by layer (P18)
+  - [x] 12.3 Write property test for confidence assignment by layer (P18)
     - **Property 18: Confidence Assignment by Layer**
     - For records with every `resolved_by` value, assert `confidence==1.0` for deterministic
       layers and the API-returned value for `"agent"`.
@@ -390,15 +390,15 @@ and/or design properties it satisfies.
     - `settings(max_examples=100)`
     - **Validates: Requirements 6.4**
 
-  - [~] 12.4 Write unit tests for `eval/output_writer.py` (`tests/test_output_writer.py`)
+  - [x] 12.4 Write unit tests for `eval/output_writer.py` (`tests/test_output_writer.py`)
     - Test a 5-record write produces valid JSON with all fields.
     - Test fallback record for a transaction with no resolution.
     - Test `matched_bank_row` null/non-null invariant.
     - Achieve ≥ 80% line coverage on `eval/output_writer.py`.
     - _Requirements: 9.3_
 
-- [ ] 13. Evaluation harness (`eval/harness.py`)
-  - [~] 13.1 Implement `eval/harness.py`: `MetricsReport` dataclass and `evaluate()`.
+- [x] 13. Evaluation harness (`eval/harness.py`)
+  - [x] 13.1 Implement `eval/harness.py`: `MetricsReport` dataclass and `evaluate()`.
     - Compute `TP`, `FP`, `FN`, `precision`, `recall`, `match_rate` using the formulae
       from design §2.10.
     - Produce `metrics.json` with top-level keys: `match_rate`, `precision`, `recall`,
@@ -413,7 +413,7 @@ and/or design properties it satisfies.
     - Full type hints, docstrings, no bare-except.
     - _Requirements: 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 9.1, 9.6_
 
-  - [~] 13.2 Write property test for evaluation metric formulas (P19)
+  - [x] 13.2 Write property test for evaluation metric formulas (P19)
     - **Property 19: Evaluation Metric Formulas**
     - Generate arbitrary lists of `(predicted, actual)` classification pairs; compute
       expected `TP`, `FP`, `FN`, `precision`, `recall`, `match_rate` from first principles;
@@ -423,7 +423,7 @@ and/or design properties it satisfies.
     - `settings(max_examples=100)`
     - **Validates: Requirements 7.1**
 
-  - [~] 13.3 Write property test for confusion case completeness (P20)
+  - [x] 13.3 Write property test for confusion case completeness (P20)
     - **Property 20: Confusion Case Completeness**
     - Generate ground truth and output with varied overlap; assert every mismatched
       `entity_id` appears in `confusion_cases`; assert entity_ids in ground truth but
@@ -432,7 +432,7 @@ and/or design properties it satisfies.
     - `settings(max_examples=100)`
     - **Validates: Requirements 7.5, 7.8**
 
-  - [~] 13.4 Write unit tests for `eval/harness.py` (`tests/test_harness.py`)
+  - [x] 13.4 Write unit tests for `eval/harness.py` (`tests/test_harness.py`)
     - Test known precision/recall values from a hand-crafted 10-row fixture.
     - Test `100%` match rate warning is logged.
     - Test extra entity_id in output is skipped with warning.
@@ -440,11 +440,11 @@ and/or design properties it satisfies.
     - Achieve ≥ 80% line coverage on `eval/harness.py`.
     - _Requirements: 9.3_
 
-- [~] 14. Checkpoint — eval layer
+- [x] 14. Checkpoint — eval layer
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 15. Streamlit dashboard (`dashboard/app.py`)
-  - [~] 15.1 Implement `dashboard/app.py` as a single-file Streamlit application.
+- [x] 15. Streamlit dashboard (`dashboard/app.py`)
+  - [x] 15.1 Implement `dashboard/app.py` as a single-file Streamlit application.
     - Header: "ReconLoop — Settlement Reconciliation Dashboard".
     - Metrics row: `st.metric` tiles for total transactions, match rate, precision, recall.
     - Per-category bar chart: `st.bar_chart` of per-category counts from `metrics.json`.
@@ -457,7 +457,7 @@ and/or design properties it satisfies.
     - Malformed JSON → `st.error("Failed to parse file — check pipeline output")`.
     - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5_
 
-  - [~] 15.2 Write unit tests for `dashboard/app.py` (`tests/test_dashboard.py`)
+  - [x] 15.2 Write unit tests for `dashboard/app.py` (`tests/test_dashboard.py`)
     - Test `st.error` is called with the correct message when each output file is absent.
     - Test exception table shows "No exceptions in this category" when filter produces
       empty result.
@@ -465,8 +465,8 @@ and/or design properties it satisfies.
     - Achieve ≥ 80% line coverage on `dashboard/app.py`.
     - _Requirements: 9.3_
 
-- [ ] 16. Pipeline entry point (`main.py`)
-  - [~] 16.1 Implement `main.py` wiring all pipeline stages in order:
+- [x] 16. Pipeline entry point (`main.py`)
+  - [x] 16.1 Implement `main.py` wiring all pipeline stages in order:
     1. Parse CLI args (`--seed`, `--data-dir`, `--output-dir`); load `.env` via
        `python-dotenv`.
     2. Call `generate(seed, data_dir)` to produce input files.
@@ -480,26 +480,26 @@ and/or design properties it satisfies.
     8. Exit with code 0 on success, non-zero on any fatal error with full traceback logged.
     - _Requirements: 6.1, 6.2, 6.3, 7.6, 9.1, 9.2_
 
-  - [~] 16.2 Write integration test for full pipeline (`tests/test_integration.py`)
+  - [x] 16.2 Write integration test for full pipeline (`tests/test_integration.py`)
     - Call `generate(seed=42)` to produce a reproducible dataset; run the full pipeline
       end-to-end with a mocked Anthropic client; assert `reconciliation_output.json`
       contains exactly the expected number of records; assert `metrics.json` is valid and
       `match_rate > 0`.
     - _Requirements: 9.3_
 
-- [ ] 17. Type checking and coverage gate
-  - [~] 17.1 Run `mypy --strict matcher/ agent/ eval/` and fix all reported errors so the
+- [x] 17. Type checking and coverage gate
+  - [x] 17.1 Run `mypy --strict matcher/ agent/ eval/` and fix all reported errors so the
     command exits with code 0.
     - Ensure all function signatures have type hints and all public classes/functions have
       docstrings in `matcher/`, `agent/`, and `eval/`.
     - _Requirements: 9.1, 9.6_
 
-  - [~] 17.2 Run `pytest tests/ --cov=matcher --cov=agent --cov=eval --cov=data
+  - [x] 17.2 Run `pytest tests/ --cov=matcher --cov=agent --cov=eval --cov=data
     --cov-report=term-missing` and verify each module reaches ≥ 80% line coverage.
     - Fix any coverage gaps by adding targeted unit tests.
     - _Requirements: 9.3_
 
-- [~] 18. Final checkpoint — Ensure all tests pass
+- [x] 18. Final checkpoint — Ensure all tests pass
   - Run `pytest tests/ --cov=matcher --cov=agent --cov=eval --cov=data --cov-report=term-missing`
     and `mypy --strict matcher/ agent/ eval/`.
   - Ensure all tests pass, ask the user if questions arise.
@@ -507,6 +507,12 @@ and/or design properties it satisfies.
 ---
 
 ## Notes
+
+- **Status (2026-12-15): all tasks complete.** 241 tests pass; `mypy --strict` is clean on
+  `matcher/`, `agent/`, `eval/`; every module is above 90 % line coverage. The data model was
+  corrected while finishing (see `docs/PRD.md` → Resolved decisions): settled-payment nets,
+  bank-side rounding drift, negative refund adjustment rows, `as_of`-based pending rule,
+  truncated-UTR detection and harness label normalisation.
 
 - Tasks marked with `*` are optional and can be skipped for faster MVP delivery.
 - Each task references specific requirements sub-clauses and design properties for full traceability.

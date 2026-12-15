@@ -25,6 +25,7 @@ ResolutionStatus = Literal["matched", "pending", "exception", "unresolved"]
 # ---------------------------------------------------------------------------
 
 CategoryCode = Literal[
+    "EXACT_MATCH",
     "FEE_DEDUCTION",
     "TAX_DEDUCTION",
     "ROUNDING",
@@ -39,6 +40,7 @@ CategoryCode = Literal[
 
 | Code                  | Meaning                                                        |
 |-----------------------|----------------------------------------------------------------|
+| EXACT_MATCH           | Batch net equals the bank credit exactly (exact pass only)     |
 | FEE_DEDUCTION         | Variance explained by MDR fee deduction                        |
 | TAX_DEDUCTION         | Variance explained by GST on MDR                               |
 | ROUNDING              | ±1–2 paise rounding drift in fee/tax calculation               |

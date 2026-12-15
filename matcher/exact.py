@@ -59,6 +59,23 @@ class BatchResolution:
 # ---------------------------------------------------------------------------
 
 
+def settled_payment_rows(rows: list[SettlementRow]) -> list[SettlementRow]:
+    """Return the rows of a batch that contribute to its bank credit.
+
+    A batch's bank credit covers only *settled payments*: rows with
+    ``type == "payment"`` that are not ``on_hold``.  On-hold rows (open
+    disputes) are not paid out, and refunds are deducted by the bank through
+    separate adjustment rows that the refund tracer handles.
+
+    Args:
+        rows: All rows of one settlement batch.
+
+    Returns:
+        The subset of *rows* that make up the batch's net credit.
+    """
+    return [row for row in rows if row.type != "refund" and not row.on_hold]
+
+
 def build_bank_index(
     bank_rows: list[BankRow],
 ) -> tuple[dict[str, BankRow], set[str]]:
@@ -111,7 +128,9 @@ def run_exact_pass(
 
     **Algorithm:**
 
-    1. For each batch compute ``net = Σ(amount − fee − tax)`` across all rows.
+    1. For each batch compute ``net = Σ(amount − fee − tax)`` across its
+       settled payment rows (see :func:`settled_payment_rows`).  Batches with
+       no settled payment rows go to residual.
     2. Retrieve ``settlement_utr`` from any row in the batch (all rows in a
        batch share the same UTR).
     3. If ``settlement_utr`` is ``None`` → add *settlement_id* to residual.
@@ -152,8 +171,9 @@ def run_exact_pass(
     data_insufficient_entity_ids: list[str] = []
 
     for settlement_id, rows in batches.items():
-        # Step 1: compute net credit amount for the batch
-        net: int = sum(row.amount - row.fee - row.tax for row in rows)
+        # Step 1: compute net credit amount over the settled payment rows
+        paid = settled_payment_rows(rows)
+        net: int = sum(row.amount - row.fee - row.tax for row in paid)
 
         # Step 2: retrieve the shared settlement_utr (all rows share the same one)
         settlement_utr: str | None = rows[0].settlement_utr if rows else None
@@ -168,9 +188,9 @@ def run_exact_pass(
             data_insufficient_entity_ids.extend(row.entity_id for row in rows)
             continue
 
-        # Step 5: UTR absent from bank index → residual
+        # Step 5: UTR absent from bank index (or nothing paid out) → residual
         bank_row = bank_index.get(settlement_utr)
-        if bank_row is None:
+        if bank_row is None or not paid:
             residual_settlement_ids.append(settlement_id)
             continue
 
@@ -181,7 +201,7 @@ def run_exact_pass(
                     settlement_id=settlement_id,
                     bank_utr=settlement_utr,
                     pass_name="exact",
-                    rows=[row.entity_id for row in rows],
+                    rows=[row.entity_id for row in paid],
                 )
             )
             continue

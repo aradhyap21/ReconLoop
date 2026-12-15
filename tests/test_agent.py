@@ -17,30 +17,27 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import anthropic
-import httpx
+import httpx2
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-# The Anthropic SDK v1.x bundles httpx2; use it when available to construct
-# realistic exceptions in tests.
-try:
-    import httpx2 as _httpx2
-    _TIMEOUT_EXC: type[Exception] = _httpx2.TimeoutException
-except ImportError:
-    _TIMEOUT_EXC = httpx.TimeoutException
+_REQUEST = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+
+
+def _TIMEOUT_EXC(message: str = "timed out") -> anthropic.APITimeoutError:
+    """The SDK raises APITimeoutError when a request exceeds its timeout."""
+    return anthropic.APITimeoutError(request=_REQUEST)
+
+
+def _make_connection_error() -> anthropic.APIConnectionError:
+    """The SDK raises APIConnectionError on network failures."""
+    return anthropic.APIConnectionError(message="Connection error.", request=_REQUEST)
 
 
 def _make_api_status_error(status_code: int = 503) -> anthropic.APIStatusError:
-    """Build an anthropic.APIStatusError compatible with the installed SDK version."""
-    try:
-        import httpx2 as _h2
-        request = _h2.Request("GET", "https://api.anthropic.com/v1/messages")
-        response = _h2.Response(status_code, request=request)
-    except ImportError:
-        response = MagicMock()
-        response.status_code = status_code
-        response.request = MagicMock()
+    """Build an anthropic.APIStatusError for the given HTTP status."""
+    response = httpx2.Response(status_code, request=_REQUEST)
     return anthropic.APIStatusError(
         message="Service unavailable",
         response=response,
@@ -300,26 +297,25 @@ def test_p14_confidence_threshold(raw_confidence: float) -> None:
 # ===========================================================================
 
 # Feature: reconloop, Property 15: Agent error handling
-@given(dummy=st.integers(min_value=0, max_value=1))
+@given(dummy=st.integers(min_value=0, max_value=2))
 @settings(max_examples=100)
 def test_p15_api_error_handling(dummy: int) -> None:
     """Property 15: API errors and timeouts always produce UNEXPLAINED fallback.
 
-    Parametrises over anthropic.APIError and httpx.TimeoutException.
+    Parametrises over a non-2xx status error, a timeout and a network error.
     Validates: Requirements 5.8
     """
     row = _make_settlement_row()
     bank_rows = [_make_bank_row()]
 
     # Choose which exception to raise based on dummy
+    mock_client = MagicMock(spec=anthropic.Anthropic)
     if dummy == 0:
-        # Simulate anthropic.APIError
-        mock_client = MagicMock(spec=anthropic.Anthropic)
-        mock_client.messages.create.side_effect = _make_api_status_error(503)
+        mock_client.beta.messages.create.side_effect = _make_api_status_error(503)
+    elif dummy == 1:
+        mock_client.beta.messages.create.side_effect = _TIMEOUT_EXC("timed out")
     else:
-        # Simulate httpx.TimeoutException
-        mock_client = MagicMock(spec=anthropic.Anthropic)
-        mock_client.messages.create.side_effect = _TIMEOUT_EXC("timed out")
+        mock_client.beta.messages.create.side_effect = _make_connection_error()
 
     results = run_agent_layer([row], bank_rows, mock_client, {})
 
@@ -354,7 +350,7 @@ def test_p16_tool_budget_exhaustion(dummy: int) -> None:
     bank_rows: list[BankRow] = []
 
     mock_client = MagicMock(spec=anthropic.Anthropic)
-    mock_client.messages.create.side_effect = _always_tool
+    mock_client.beta.messages.create.side_effect = _always_tool
 
     # Provide a no-op tool registry so dispatches succeed silently
     tool_registry = {"lookup_order": lambda **kw: {"order_id": "x"}}
@@ -466,7 +462,7 @@ class TestHappyPath:
             "rationale": "Bank row matches within rounding tolerance.",
         }
         mock_client = MagicMock(spec=anthropic.Anthropic)
-        mock_client.messages.create.return_value = _make_mock_text_response(payload)
+        mock_client.beta.messages.create.return_value = _make_mock_text_response(payload)
 
         results = run_agent_layer([row], bank_rows, mock_client, {})
 
@@ -491,7 +487,7 @@ class TestHappyPath:
             "rationale": "No candidate found.",
         }
         mock_client = MagicMock(spec=anthropic.Anthropic)
-        mock_client.messages.create.return_value = _make_mock_text_response(payload)
+        mock_client.beta.messages.create.return_value = _make_mock_text_response(payload)
 
         results = run_agent_layer(rows, bank_rows, mock_client, {})
         assert len(results) == 5
@@ -511,7 +507,7 @@ class TestConfidenceThreshold:
             "rationale": "Low confidence match.",
         }
         mock_client = MagicMock(spec=anthropic.Anthropic)
-        mock_client.messages.create.return_value = _make_mock_text_response(payload)
+        mock_client.beta.messages.create.return_value = _make_mock_text_response(payload)
 
         results = run_agent_layer([row], [], mock_client, {})
         assert results[0].resolution == "exception"
@@ -527,7 +523,7 @@ class TestConfidenceThreshold:
             "rationale": "Exactly at threshold.",
         }
         mock_client = MagicMock(spec=anthropic.Anthropic)
-        mock_client.messages.create.return_value = _make_mock_text_response(payload)
+        mock_client.beta.messages.create.return_value = _make_mock_text_response(payload)
 
         results = run_agent_layer([row], [], mock_client, {})
         assert results[0].resolution == "matched"
@@ -543,7 +539,7 @@ class TestConfidenceThreshold:
             "rationale": "High confidence match.",
         }
         mock_client = MagicMock(spec=anthropic.Anthropic)
-        mock_client.messages.create.return_value = _make_mock_text_response(payload)
+        mock_client.beta.messages.create.return_value = _make_mock_text_response(payload)
 
         results = run_agent_layer([row], [], mock_client, {})
         assert results[0].resolution == "matched"
@@ -553,10 +549,10 @@ class TestAPITimeoutFallback:
     """Tests for timeout and API error fallback behaviour."""
 
     def test_httpx_timeout_returns_unexplained(self) -> None:
-        """httpx.TimeoutException → UNEXPLAINED fallback."""
+        """anthropic.APITimeoutError → UNEXPLAINED fallback."""
         row = _make_settlement_row()
         mock_client = MagicMock(spec=anthropic.Anthropic)
-        mock_client.messages.create.side_effect = _TIMEOUT_EXC("read timeout")
+        mock_client.beta.messages.create.side_effect = _TIMEOUT_EXC("read timeout")
 
         results = run_agent_layer([row], [], mock_client, {})
         r = results[0]
@@ -569,7 +565,7 @@ class TestAPITimeoutFallback:
         """anthropic.APIError → UNEXPLAINED fallback."""
         row = _make_settlement_row()
         mock_client = MagicMock(spec=anthropic.Anthropic)
-        mock_client.messages.create.side_effect = _make_api_status_error(429)
+        mock_client.beta.messages.create.side_effect = _make_api_status_error(429)
 
         results = run_agent_layer([row], [], mock_client, {})
         r = results[0]
@@ -593,7 +589,7 @@ class TestToolBudgetExhaustion:
 
         row = _make_settlement_row()
         mock_client = MagicMock(spec=anthropic.Anthropic)
-        mock_client.messages.create.side_effect = always_tool
+        mock_client.beta.messages.create.side_effect = always_tool
 
         tool_registry = {"lookup_order": lambda **kw: {"order_id": "x"}}
 
@@ -814,3 +810,116 @@ class TestComputeVariance:
         """Missing 'bank_row' key raises KeyError."""
         with pytest.raises(KeyError):
             compute_variance({"settlement_row": {"amount": 1000, "fee": 10, "tax": 2}})
+
+
+# ---------------------------------------------------------------------------
+# SDK 2.x behaviour: model selection, refusals, stats, traces
+# ---------------------------------------------------------------------------
+
+
+class TestAgentRuntimeBehaviour:
+    """Model selection, refusal handling, usage stats and per-case traces."""
+
+    def _text_response(self, payload: dict[str, Any], tokens: tuple[int, int] = (100, 20)) -> MagicMock:
+        response = _make_mock_text_response(payload)
+        response.stop_reason = "end_turn"
+        response.usage.input_tokens, response.usage.output_tokens = tokens
+        response.model = "claude-sonnet-5-5"
+        return response
+
+    def test_model_from_env_and_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from agent.agent import DEFAULT_MODEL, agent_effort, agent_model
+
+        monkeypatch.delenv("RECONLOOP_MODEL", raising=False)
+        monkeypatch.delenv("RECONLOOP_EFFORT", raising=False)
+        assert agent_model() == DEFAULT_MODEL == "claude-sonnet-5-5"
+        assert agent_effort() == "medium"
+        monkeypatch.setenv("RECONLOOP_MODEL", "claude-opus-5-5")
+        monkeypatch.setenv("RECONLOOP_EFFORT", "high")
+        assert agent_model() == "claude-opus-5-5"
+        assert agent_effort() == "high"
+
+    def test_request_uses_model_fallbacks_and_effort(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("RECONLOOP_MODEL", "claude-opus-5-5")
+        client = MagicMock(spec=anthropic.Anthropic)
+        client.beta.messages.create.return_value = self._text_response(
+            {"resolution": "exception", "matched_bank_row": None, "confidence": 0.9,
+             "category": "UNEXPLAINED", "rationale": "No candidate explains it."}
+        )
+        run_agent_layer([_make_settlement_row()], [_make_bank_row()], client, {})
+        kwargs = client.beta.messages.create.call_args.kwargs
+        assert kwargs["model"] == "claude-opus-5-5"
+        assert kwargs["fallbacks"] == "default"
+        assert kwargs["betas"] == ["server-side-fallback-2026-07-01"]
+        assert kwargs["output_config"] == {"effort": "medium"}
+        assert "temperature" not in kwargs and "tool_choice" not in kwargs
+
+    def test_refusal_returns_unexplained(self) -> None:
+        client = MagicMock(spec=anthropic.Anthropic)
+        response = self._text_response({})
+        response.stop_reason = "refusal"
+        client.beta.messages.create.return_value = response
+        [result] = run_agent_layer([_make_settlement_row()], [_make_bank_row()], client, {})
+        assert result.category == "UNEXPLAINED"
+        assert result.rationale == "Agent declined to answer"
+
+    def test_stats_and_trace_written(self, tmp_path: Any) -> None:
+        from agent.agent import AgentRunStats
+
+        client = MagicMock(spec=anthropic.Anthropic)
+        tool_response = _make_mock_tool_response()
+        tool_response.stop_reason = "tool_use"
+        tool_response.usage.input_tokens, tool_response.usage.output_tokens = (50, 10)
+        tool_response.model = "claude-sonnet-5-5"
+        final = self._text_response(
+            {"resolution": "matched", "matched_bank_row": "UTR12345", "confidence": 0.95,
+             "category": "TAX_DEDUCTION", "rationale": "Gap equals the GST."}
+        )
+        client.beta.messages.create.side_effect = [tool_response, final]
+        stats = AgentRunStats()
+
+        [result] = run_agent_layer(
+            [_make_settlement_row()], [_make_bank_row()], client,
+            {"lookup_order": lookup_order}, stats=stats, trace_dir=tmp_path,
+        )
+
+        assert result.resolution == "matched" and result.matched_bank_row == "UTR12345"
+        assert (stats.cases, stats.api_calls, stats.tool_calls) == (1, 2, 1)
+        assert (stats.input_tokens, stats.output_tokens) == (150, 30)
+        assert stats.models == ["claude-sonnet-5-5"] and stats.fallbacks == 0
+        trace = json.loads((tmp_path / "pay_TEST01.json").read_text())
+        assert trace["resolution"]["category"] == "TAX_DEDUCTION"
+        assert len(trace["turns"]) == 3  # assistant, tool results, assistant
+
+    def test_empty_response_falls_back(self) -> None:
+        client = MagicMock(spec=anthropic.Anthropic)
+        response = MagicMock()
+        response.content = []
+        response.stop_reason = "end_turn"
+        client.beta.messages.create.return_value = response
+        [result] = run_agent_layer([_make_settlement_row()], [_make_bank_row()], client, {})
+        assert result.category == "UNEXPLAINED" and result.confidence == 0.0
+
+
+class TestParseValidation:
+    """The parser rejects invalid categories and matches without a bank row."""
+
+    def test_unknown_category_becomes_unexplained(self) -> None:
+        r = _parse_agent_response("e1", json.dumps({
+            "resolution": "exception", "matched_bank_row": None, "confidence": 0.9,
+            "category": "MADE_UP", "rationale": "x"}))
+        assert r.category == "UNEXPLAINED"
+
+    def test_matched_without_bank_row_is_exception(self) -> None:
+        r = _parse_agent_response("e1", json.dumps({
+            "resolution": "matched", "matched_bank_row": None, "confidence": 0.99,
+            "category": "TAX_DEDUCTION", "rationale": "x"}))
+        assert r.resolution == "exception" and r.matched_bank_row is None
+
+    def test_make_client_uses_30s_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from agent.agent import TIMEOUT_SECONDS, make_client
+
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+        client = make_client()
+        assert TIMEOUT_SECONDS == 30.0
+        assert client.timeout == 30.0
