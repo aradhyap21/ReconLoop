@@ -5,9 +5,9 @@
 | **Status** | v1 complete — all P0 and P1 requirements built and tested |
 | **Context** | Razorpay AI Buildathon, Track 04: AI Finance Controller |
 | **Last updated** | 2026-12-15 |
-| **Source specs** | `.kiro/specs/reconloop/requirements.md`, `design.md`, `tasks.md` |
+| **Related docs** | [Architecture](architecture.md), [README](../README.md) |
 
-> This PRD covers the product: why it exists, who it's for, what counts as success, and what's in and out of scope. The Kiro specs remain the source for engineering detail (acceptance criteria per clause, correctness properties P1–P22). Where this document and the specs disagree, the conflict is listed under **Open Questions**.
+> This PRD covers the product: why it exists, who it's for, what counts as success, and what's in and out of scope. For how it is built, see [architecture.md](architecture.md).
 
 ---
 
@@ -83,28 +83,28 @@ Status key: ✅ built and tested
 
 ### P0 — Must-have (cannot ship without)
 
-| ID | Requirement | Status | Acceptance criteria (summary) | Spec ref |
-|---|---|---|---|---|
-| P0-1 | **Seeded synthetic data generator** with all the required messiness built in | ✅ | 150–300 rows; same `--seed` ⇒ byte-identical files; ≥3 rounding-drift rows, ≥2 cross-period refunds, 3–5% disputed, ≥1 null UTR, 1 truncated-UTR collision, exactly 1 genuinely unexplained row | Req 1, P1–P3 |
-| P0-2 | **Strict loader**: typed parsing, no partial loads | ✅ | Bad field ⇒ `ValueError` naming the file and field; write-then-read returns identical values | Req 10, P21–P22 |
-| P0-3 | **Exact + tolerance matching** per settlement batch | ✅ | Net = Σ(amount − fee − tax); exact match first, then \|diff\| ∈ {1,2} paise ⇒ `ROUNDING`; duplicate bank UTRs never matched | Req 2, P4–P6 |
-| P0-4 | **Cross-period refund tracer** | ✅ | Searches N+1 then N+2, earliest `value_date` within a period; never reuses a bank row; never overrides an earlier pass | Req 3, P7–P8 |
-| P0-5 | **State classifier (triage)** | ✅ | Fixed order pending → disputed → data_insufficient; settlement window extended for weekends/holidays; reason = `"<RULE>: <fields>"` | Req 4, P9–P11 |
-| P0-6 | **Agent reasoning layer** for the leftover rows only | ✅ | Tools: `lookup_order`, `lookup_dispute`, `compute_variance`; ≤10 tool calls per case; confidence < 0.7 ⇒ forced `exception`; API failure ⇒ `UNEXPLAINED`/0.0; key read only from env | Req 5, P12–P16 |
-| P0-7 | **Unified output file** | ✅ | One record per transaction with 7 fields; deterministic layers ⇒ confidence 1.0; any row still unassigned ⇒ `unresolved`/`UNEXPLAINED` | Req 6, P17–P18 |
-| P0-8 | **Evaluation harness** | ✅ | `metrics.json` with match_rate, precision, recall, per_category, confusion_cases; warns on 100% match rate; missing rows count as `predicted="missing"` | Req 7, P19–P20 |
-| P0-9 | **One-command pipeline entry point** (`python -m reconloop`) | ✅ | `--seed`, `--data-dir`, `--output-dir`; runs generate → load → 5 resolution passes → write → evaluate; exit 0 on success, non-zero with traceback on fatal error | Task 16.1 |
-| P0-10 | **End-to-end integration test** | ✅ | Seed 42 + mocked Claude client ⇒ correct record count, valid `metrics.json`, match_rate > 0 | Task 16.2 |
-| P0-11 | **Ground-truth isolation** | ✅ | `ground_truth.json` opened only in the eval phase; integration test asserts it isn't read during matching | Req 7.6 |
+| ID | Requirement | Status | Acceptance criteria (summary) |
+|---|---|---|---|
+| P0-1 | **Seeded synthetic data generator** with all the required messiness built in | ✅ | 150–300 rows; same `--seed` ⇒ byte-identical files; ≥3 rounding-drift rows, ≥2 cross-period refunds, 3–5% disputed, ≥1 null UTR, 1 truncated-UTR collision, exactly 1 genuinely unexplained row |
+| P0-2 | **Strict loader**: typed parsing, no partial loads | ✅ | Bad field ⇒ `ValueError` naming the file and field; write-then-read returns identical values |
+| P0-3 | **Exact + tolerance matching** per settlement batch | ✅ | Net = Σ(amount − fee − tax); exact match first, then \|diff\| ∈ {1,2} paise ⇒ `ROUNDING`; duplicate bank UTRs never matched |
+| P0-4 | **Cross-period refund tracer** | ✅ | Searches N+1 then N+2, earliest `value_date` within a period; never reuses a bank row; never overrides an earlier pass |
+| P0-5 | **State classifier (triage)** | ✅ | Fixed order pending → disputed → data_insufficient; settlement window extended for weekends/holidays; reason = `"<RULE>: <fields>"` |
+| P0-6 | **Agent reasoning layer** for the leftover rows only | ✅ | Tools: `lookup_order`, `lookup_dispute`, `compute_variance`; ≤10 tool calls per case; confidence < 0.7 ⇒ forced `exception`; API failure ⇒ `UNEXPLAINED`/0.0; key read only from env |
+| P0-7 | **Unified output file** | ✅ | One record per transaction with 7 fields; deterministic layers ⇒ confidence 1.0; any row still unassigned ⇒ `unresolved`/`UNEXPLAINED` |
+| P0-8 | **Evaluation harness** | ✅ | `metrics.json` with match_rate, precision, recall, per_category, confusion_cases; warns on 100% match rate; missing rows count as `predicted="missing"` |
+| P0-9 | **One-command pipeline entry point** (`python -m reconloop`) | ✅ | `--seed`, `--data-dir`, `--output-dir`; runs generate → load → 5 resolution passes → write → evaluate; exit 0 on success, non-zero with traceback on fatal error |
+| P0-10 | **End-to-end integration test** | ✅ | Seed 42 + mocked Claude client ⇒ correct record count, valid `metrics.json`, match_rate > 0 |
+| P0-11 | **Ground-truth isolation** | ✅ | `ground_truth.json` opened only in the eval phase; integration test asserts it isn't read during matching |
 
 ### P1 — Nice-to-have (strongly wanted for the demo)
 
-| ID | Requirement | Status | Acceptance criteria (summary) | Spec ref |
-|---|---|---|---|---|
-| P1-1 | **Streamlit dashboard** | ✅ | Metric tiles (total, match rate, precision, recall); per-category chart; exception table filterable by category with "No exceptions in this category" when empty; Agent-Only toggle; clear messages when an input file is missing or malformed | Req 8, Task 15 |
-| P1-2 | **Quality gates**: `mypy --strict` clean on the `reconloop` package; ≥80% line coverage per module | ✅ | Both commands exit 0 in CI | Req 9.3, 9.6, Task 17 |
-| P1-3 | **Run cost & latency summary**: agent calls, tool calls, tokens and wall-clock time printed and saved to `run_summary.json` | ✅ | Pipeline prints `agent_cases`, `tool_calls`, `input/output tokens`, `elapsed_s` | Proposed — supports G3/G5 |
-| P1-4 | **Agent transcript per case**: tool calls and model reasoning saved to `agent_traces/<entity_id>.json`, linked from the dashboard row | ✅ | Every `resolved_by=agent` row has a trace file | Proposed — supports Persona B |
+| ID | Requirement | Status | Acceptance criteria (summary) |
+|---|---|---|---|
+| P1-1 | **Streamlit dashboard** | ✅ | Metric tiles (total, match rate, precision, recall); per-category chart; exception table filterable by category with "No exceptions in this category" when empty; Agent-Only toggle; clear messages when an input file is missing or malformed |
+| P1-2 | **Quality gates**: `mypy --strict` clean on the `reconloop` package; ≥80% line coverage per module | ✅ | Both commands exit 0 in CI |
+| P1-3 | **Run cost & latency summary**: agent calls, tool calls, tokens and wall-clock time printed and saved to `run_summary.json` | ✅ | Pipeline prints `agent_cases`, `tool_calls`, `input/output tokens`, `elapsed_s` |
+| P1-4 | **Agent transcript per case**: tool calls and model reasoning saved to `agent_traces/<entity_id>.json`, linked from the dashboard row | ✅ | Every `resolved_by=agent` row has a trace file |
 
 ### P2 — Future considerations (design for, don't build)
 
@@ -161,7 +161,7 @@ All open questions from the draft were settled while finishing v1.
 | Q5 | Deadline | None — scope is "complete and working". |
 | Q6 | Route payouts | Still out of scope (P2-1); the generator keeps emitting `route_payouts.csv`. |
 | Q7 | Agent hints | The agent sees the raw row, ±3-day/±2 % candidates and its three tools — no ground-truth-derived hints. |
-| Q8 | Test suite never run end-to-end | 241 tests pass; `mypy --strict` clean; every module ≥ 91 % coverage. |
+| Q8 | Test suite never run end-to-end | 266 tests pass; `mypy --strict` and `ruff` clean; 95 % coverage; GitHub Actions runs all checks on every push and PR. |
 | Q9 | Holiday calendar | `HOLIDAYS_JSON` (JSON array of ISO dates) — empty by default. |
 | — | Harder agent cases | Added three scenarios the rules can't close: a one-character UTR typo and a UTR found only in the narration (both `matched`, category `REFERENCE_MISMATCH`), and a short-credit decoy with the right UTR but an unexplained gap (`unexplained`, tests that the agent won't force a match). Ground truth carries a `case` tag and `metrics.json` reports `per_case` accuracy. The agent now sees batch totals and narration, and a match is accepted only with a category that explains the amount. |
 | — | Duplicated deductions | A deduction pass (after tolerance) closes batches whose credit is short by exactly one fee or GST amount, as `FEE_DEDUCTION` / `TAX_DEDUCTION`. Ambiguous shortfalls stay open. The synthetic GST-twice batch no longer needs the agent, so the pipeline scores 100 % without an API key. |

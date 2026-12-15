@@ -1,129 +1,159 @@
 # ReconLoop
 
-Settlement reconciliation agent for Razorpay-style payment data. ReconLoop matches every
-transaction in a settlement report against a bank statement. Deterministic rules close
-everything they can prove; a Claude agent looks only at what is left. Each transaction
-ends with a resolution, a category, a one-sentence reason and the layer that decided it,
-and the run is scored against a ground-truth answer key.
+[![CI](https://github.com/aradhyap21/ReconLoop/actions/workflows/ci.yml/badge.svg)](https://github.com/aradhyap21/ReconLoop/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
+![Typed](https://img.shields.io/badge/mypy-strict-blue)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
+**Settlement reconciliation agent for Razorpay-style payment data.**
+ReconLoop matches every transaction in a settlement report to the bank
+statement. Deterministic rules settle everything they can prove; a Claude agent
+investigates only what's left. Every transaction ends with a resolution, a
+category, a one-sentence reason and the layer that decided it. Each run is
+scored against a ground-truth answer key, so the match rate is measured, not
+claimed.
+
+![ReconLoop dashboard](docs/images/dashboard.png)
+
+*Seed 42, run without the agent: the rules settle 96 % of rows with 100 %
+precision. The only misses are the two scenarios that need the agent.*
+
+## How it works
 
 ```
 settlement_report.csv ─┐
 bank_statement.csv ────┴─► exact ─► tolerance ─► deduction ─► refund tracer ─► state classifier ─► Claude agent
-                                                                                        │
-                           reconciliation_output.json ◄─────────────────────────────────┘
-                           metrics.json  (vs ground_truth.json, evaluation only)
-                           run_summary.json, agent_traces/
+                                                                                                        │
+                          reconciliation_output.json ◄─────────────────────────────────────────────────┘
+                          metrics.json · run_summary.json · agent_traces/
 ```
 
-| Layer | Closes | Category |
+| Layer | Settles | Category |
 |---|---|---|
-| Exact | batch net = bank credit, same UTR | `EXACT_MATCH` |
-| Tolerance | net within 1–2 paise of the credit | `ROUNDING` |
+| Exact | batch net equals the bank credit, same UTR | `EXACT_MATCH` |
+| Tolerance | credit within 1–2 paise of the net | `ROUNDING` |
 | Deduction | credit short by exactly one fee or GST amount (charged twice) | `FEE_DEDUCTION`, `TAX_DEDUCTION` |
-| Refund tracer | refund deducted in period N+1 / N+2 (negative bank row) | `CROSS_PERIOD_REFUND` |
-| State classifier | not yet settled inside its window / open dispute / no or truncated UTR | `PENDING_SETTLEMENT`, `DISPUTED`, `DATA_INSUFFICIENT` |
-| Agent (Claude) | anything else, using `lookup_order`, `lookup_dispute`, `compute_variance` | e.g. `REFERENCE_MISMATCH`, or `UNEXPLAINED` / `PARTIAL_PAYMENT` |
+| Refund tracer | refund deducted by the bank one or two weeks later | `CROSS_PERIOD_REFUND` |
+| State classifier | not yet settled, open dispute, missing or truncated UTR | `PENDING_SETTLEMENT`, `DISPUTED`, `DATA_INSUFFICIENT` |
+| Claude agent | everything else: mistyped UTRs, UTRs only in the narration, unexplained shortfalls | `REFERENCE_MISMATCH`, `PARTIAL_PAYMENT`, `UNEXPLAINED` |
+
+The agent works under guardrails. It sees batch totals and candidate bank rows,
+has three tools, and may make at most 10 tool calls per case. A match is accepted
+only with confidence ≥ 0.7 and a category that explains the amount. Details are
+in [docs/architecture.md](docs/architecture.md).
 
 ## Quick start
 
 Requires Python 3.11+.
 
 ```bash
-pip install -r requirements.txt
+make install            # pip install -e ".[dev]"
 ```
 
 ```bash
-cp .env.example .env    # then set ANTHROPIC_API_KEY (or run: ant auth login)
+make run-offline        # rules only, no API key needed
 ```
 
 ```bash
-python -m reconloop --seed 42        # or: python main.py --seed 42
+make dashboard          # opens the dashboard on ./output
+```
+
+To include the Claude agent, provide credentials and run the full pipeline:
+
+```bash
+cp .env.example .env    # set ANTHROPIC_API_KEY, or run: ant auth login
 ```
 
 ```bash
-streamlit run reconloop/dashboard/app.py
+make run                # or: reconloop --seed 42
 ```
 
-Without credentials, or with `--no-agent`, the rows that would go to the agent are reported
-as `UNEXPLAINED`. The rules alone score about 97–99 % on the synthetic data with 100 %
-precision. The misses are the cases only the agent can resolve:
+## Command line
 
-| Agent case | What happened | Correct answer |
+```
+reconloop [--seed N] [--data-dir DIR] [--output-dir DIR] [--skip-generate]
+          [--no-agent] [--no-eval] [--no-traces] [--as-of YYYY-MM-DD]
+          [--log-level LEVEL]
+```
+
+| Option | Default | Meaning |
 |---|---|---|
-| UTR typo | report UTR differs from the bank's by one character; amount exact | `matched` (`REFERENCE_MISMATCH`) |
-| UTR in narration | bank's `utr` column holds its own reference; Razorpay UTR only in the narration | `matched` (`REFERENCE_MISMATCH`) |
-| Short credit (decoy) | right UTR, but the bank paid 0.3–1.5 % less for no identifiable reason | `exception`: must not be force-matched |
-| No bank match | UTR matches nothing | `exception` (`UNEXPLAINED`) |
+| `--seed` | `42` | Seed for the synthetic data (0 … 2³²−1) |
+| `--data-dir` | `data/generated` | Input CSVs and `ground_truth.json` |
+| `--output-dir` | `output` | Where results are written |
+| `--skip-generate` | off | Reconcile the files already in `--data-dir` |
+| `--no-agent` | off | Don't call Claude; leftover rows are reported as `UNEXPLAINED` |
+| `--as-of` | last bank value date | Reconciliation date for the pending rule |
+| `--no-eval` / `--no-traces` | off | Skip scoring / per-case agent traces |
 
-`metrics.json` breaks accuracy down per scenario (`per_case`), and the dashboard's
-**Accuracy by scenario** table shows it with a rules/agent label per scenario, so you can see
-exactly how the agent did on each one.
-
-### Options
-
-| Flag | Meaning |
-|---|---|
-| `--seed N` | Synthetic data seed, 0 … 2³²−1 (default 42) |
-| `--data-dir DIR` | Input CSVs and `ground_truth.json` (default `data/generated`) |
-| `--output-dir DIR` | Where outputs go (default `output`) |
-| `--skip-generate` | Use existing files in `--data-dir` |
-| `--no-agent` | Don't call Claude |
-| `--as-of YYYY-MM-DD` | Reconciliation date for the pending rule (default: last bank value date) |
-| `--no-eval` / `--no-traces` | Skip evaluation / per-case agent traces |
-
-### Environment
-
-| Variable | Purpose |
-|---|---|
-| `ANTHROPIC_API_KEY` | Claude API key (or sign in with `ant auth login`) |
-| `RECONLOOP_MODEL` | Agent model, default `claude-sonnet-5-5` |
-| `RECONLOOP_EFFORT` | Agent effort, default `medium` |
-| `HOLIDAYS_JSON` | JSON array of ISO holiday dates that extend settlement windows |
-| `RECONLOOP_OUTPUT_DIR` | Directory the dashboard reads (default `output`) |
+Environment variables (see `.env.example`): `ANTHROPIC_API_KEY`,
+`RECONLOOP_MODEL` (default `claude-sonnet-5-5`), `RECONLOOP_EFFORT` (default
+`medium`), `HOLIDAYS_JSON`, `RECONLOOP_OUTPUT_DIR`.
 
 ## Outputs
 
-- `reconciliation_output.json`: one record per transaction with `entity_id`, `resolution`,
-  `matched_bank_row`, `confidence`, `category`, `rationale` and `resolved_by`.
-- `metrics.json`: match rate, precision and recall on `matched`, accuracy per ground-truth
-  outcome and per scenario, and every confusion case. A `matched` prediction counts only if
-  its bank UTR is also correct.
-- `run_summary.json`: rows per layer, agent calls, tool calls and tokens, and elapsed time.
-- `agent_traces/<entity_id>.json`: the full agent conversation for each case.
+| File | Contents |
+|---|---|
+| `reconciliation_output.json` | One record per transaction: `entity_id`, `resolution`, `matched_bank_row`, `confidence`, `category`, `rationale`, `resolved_by` |
+| `metrics.json` | Match rate, precision and recall on `matched`, accuracy per outcome and per scenario, every confusion case |
+| `run_summary.json` | Rows settled per layer, agent calls, tool calls, tokens, elapsed time |
+| `agent_traces/<entity_id>.json` | The agent's full conversation for each case |
+
+## Synthetic data
+
+`reconloop.synthetic` generates 150–300 transactions from a seed, with labelled
+scenarios: exact matches, rounding drift, GST charged twice, cross-period
+refunds, pending, disputed, missing and truncated UTRs. It also plants four
+cases only the agent can resolve:
+
+| Scenario | What happened | Correct answer |
+|---|---|---|
+| UTR typo | report UTR differs from the bank's by one character; amount exact | matched (`REFERENCE_MISMATCH`) |
+| UTR in narration | the bank's `utr` column holds its own reference; the Razorpay UTR is only in the narration | matched (`REFERENCE_MISMATCH`) |
+| Short credit (decoy) | right UTR, but the bank paid 0.3–1.5 % less for no identifiable reason | exception: must not be force-matched |
+| No bank match | the UTR matches nothing | exception (`UNEXPLAINED`) |
+
+Over 200 seeds the rules alone score 97–99 % with 100 % precision. The misses
+are the agent-only matches.
 
 ## Project layout
 
 ```
-reconloop/              the package
-  cli.py                command line (python -m reconloop)
-  pipeline.py           run_pipeline(): wires the stages together
-  types.py              shared literal types
-  data/                 generator.py, loader.py
-  matcher/              exact.py, tolerance.py, deduction.py, refund_tracer.py, state_classifier.py
-  agent/                agent.py (Claude loop), tools.py
-  eval/                 output_writer.py, harness.py
-  dashboard/            app.py (Streamlit)
-tests/                  mirrors reconloop/, plus integration/
-docs/PRD.md             product requirements
-.kiro/specs/reconloop/  requirements, design, tasks
-data/generated/         generated inputs (gitignored)
-output/                 pipeline outputs (gitignored)
+src/reconloop/
+  cli.py             command line (reconloop / python -m reconloop)
+  pipeline.py        run_pipeline(): wires the stages together
+  types.py           shared literal types
+  io/                strict CSV/JSON loader, output writer
+  synthetic/         seeded data generator
+  matching/          exact, tolerance, deduction, refund tracer, state classifier
+  agent/             Claude loop (runner.py) and tools
+  evaluation/        scoring against ground truth
+  dashboard/         Streamlit app
+tests/
+  unit/              mirrors src/reconloop/
+  integration/       end-to-end pipeline runs
+docs/
+  architecture.md    how it works
+  PRD.md             product requirements and results
 ```
-
-`pip install -e .` also installs a `reconloop` command.
 
 ## Development
 
 ```bash
-python -m pytest
+make check              # lint + mypy --strict + tests (what CI runs)
 ```
 
 ```bash
-mypy --strict reconloop
+make coverage           # tests with a coverage report
 ```
 
 ```bash
-python -m pytest --cov=reconloop --cov-report=term-missing
+make format             # ruff format + autofix
 ```
 
-Specs: `.kiro/specs/reconloop/` (requirements, design, tasks). Product requirements: `docs/PRD.md`.
+The test suite has 266 tests, including Hypothesis property tests, with 95 %
+coverage. CI runs on Python 3.11 and 3.13 for every push and pull request.
+
+## License
+
+[MIT](LICENSE)
