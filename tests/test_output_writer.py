@@ -211,21 +211,19 @@ def test_property_18_confidence_assignment_by_layer(
     assert len(output) == 1
     out_record = output[0]
 
-    if resolved_by in DETERMINISTIC_LAYERS:
+    if resolution == "unresolved":
+        # Requirement 6.3: the unresolved fallback always has confidence 0.0
+        assert out_record["confidence"] == 0.0
+    elif resolved_by in DETERMINISTIC_LAYERS:
         assert out_record["confidence"] == 1.0, (
             f"Deterministic layer {resolved_by!r} must have confidence=1.0, "
             f"got {out_record['confidence']}"
         )
     else:
-        # resolved_by == "agent": preserve the input confidence, unless it's
-        # an unresolved fallback (which overrides to 0.0)
-        if resolution == "unresolved":
-            assert out_record["confidence"] == 0.0
-        else:
-            assert out_record["confidence"] == agent_confidence, (
-                f"Agent layer must preserve confidence={agent_confidence}, "
-                f"got {out_record['confidence']}"
-            )
+        assert out_record["confidence"] == agent_confidence, (
+            f"Agent layer must preserve confidence={agent_confidence}, "
+            f"got {out_record['confidence']}"
+        )
 
 
 # ---------------------------------------------------------------------------

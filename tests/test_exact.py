@@ -102,7 +102,7 @@ def SettlementRowStrategy(draw: st.DrawFn) -> SettlementRow:
     tax = draw(st.integers(min_value=0, max_value=fee // 2 if fee > 0 else 0))
     return SettlementRow(
         entity_id=draw(_safe_text),
-        type=draw(st.sampled_from(["payment", "refund"])),
+        type="payment",  # settled payments only; exclusions tested separately
         order_id=draw(_safe_text),
         order_receipt=draw(_safe_text),
         method=draw(st.sampled_from(["upi", "card", "netbanking"])),
@@ -112,7 +112,7 @@ def SettlementRowStrategy(draw: st.DrawFn) -> SettlementRow:
         credit_type=draw(_safe_text),
         settlement_id=draw(_safe_text),
         settlement_utr=draw(st.one_of(st.none(), _safe_text)),
-        on_hold=draw(st.booleans()),
+        on_hold=False,
         settled=draw(st.booleans()),
         dispute_id=draw(st.one_of(st.none(), _safe_text)),
         created_at=_CREATED_AT,
@@ -628,3 +628,35 @@ class TestRunExactPass:
         assert br.bank_utr == "UTR_Y"
         assert br.pass_name == "exact"
         assert br.rows == ["pay_1", "pay_2"]
+
+
+class TestSettledPaymentExclusion:
+    """Refund and on-hold rows do not contribute to a batch's bank credit."""
+
+    def test_refund_and_on_hold_rows_excluded_from_net_and_resolution(self) -> None:
+        from dataclasses import replace
+
+        pay = _make_settlement_row(entity_id="pay_1", amount=100_000, fee=2_000, tax=360)
+        held = replace(
+            _make_settlement_row(entity_id="pay_2", amount=50_000, fee=1_000, tax=180),
+            on_hold=True, dispute_id="disp_1", settled=False, settled_at=None,
+        )
+        refund = _make_settlement_row(entity_id="rfnd_1", amount=7_000, fee=0, tax=0, type_="refund")
+        rows = [pay, held, refund]
+        bank = _make_bank_row(credit_amount=100_000 - 2_000 - 360)
+        index, dups = build_bank_index([bank])
+
+        resolved, residual, di = run_exact_pass({"batch_001": rows}, index, dups)
+
+        assert residual == [] and di == []
+        assert len(resolved) == 1
+        assert resolved[0].rows == ["pay_1"]
+
+    def test_batch_with_no_settled_payments_stays_residual(self) -> None:
+        refund = _make_settlement_row(entity_id="rfnd_1", amount=0, fee=0, tax=0, type_="refund")
+        index, dups = build_bank_index([_make_bank_row(credit_amount=0)])
+
+        resolved, residual, _ = run_exact_pass({"batch_001": [refund]}, index, dups)
+
+        assert resolved == []
+        assert residual == ["batch_001"]

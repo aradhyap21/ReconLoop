@@ -4,9 +4,18 @@ Compares ``reconciliation_output.json`` against ``ground_truth.json`` and
 produces ``metrics.json`` with precision, recall, match rate, per-category
 breakdowns, and confusion cases.
 
+Label normalisation
+-------------------
+Pipeline output uses ``resolution`` (``matched`` / ``pending`` / ``exception`` /
+``unresolved``) plus a ``category`` code, while ground truth uses the five
+business outcomes ``matched``, ``pending``, ``disputed``, ``data_insufficient``
+and ``unexplained``.  :func:`canonical_label` maps each output record onto the
+ground-truth vocabulary before comparing.  A ``matched`` prediction is only
+correct when its ``matched_bank_row`` equals the ground-truth ``bank_utr``.
+
 Metric formulae (from design §2.10):
-- TP  = |{e : predicted[e]=="matched" AND truth[e]=="matched"}|
-- FP  = |{e : predicted[e]=="matched" AND truth[e]!="matched"}|
+- TP  = |{e : predicted[e]=="matched" AND correct[e]}|
+- FP  = |{e : predicted[e]=="matched" AND NOT correct[e]}|
 - FN  = |{e : truth[e]=="matched"  AND predicted[e]!="matched"}|
 - precision  = TP / (TP + FP)  if (TP + FP) > 0  else 0.0
 - recall     = TP / (TP + FN)  if (TP + FN) > 0  else 0.0
@@ -26,6 +35,37 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+_EXCEPTION_CATEGORY_LABELS: dict[str, str] = {
+    "DISPUTED": "disputed",
+    "DATA_INSUFFICIENT": "data_insufficient",
+    "PENDING_SETTLEMENT": "pending",
+}
+
+
+def canonical_label(resolution: str, category: str | None = None) -> str:
+    """Map a pipeline ``(resolution, category)`` pair to a ground-truth label.
+
+    Mapping:
+
+    - ``matched`` → ``matched``; ``pending`` → ``pending``.
+    - ``exception`` → by category: ``DISPUTED`` → ``disputed``,
+      ``DATA_INSUFFICIENT`` → ``data_insufficient``, ``PENDING_SETTLEMENT`` →
+      ``pending``, anything else → ``unexplained``.
+    - ``unresolved`` stays ``unresolved`` (never correct).
+    - Any other string is returned unchanged, so outputs that already use the
+      ground-truth vocabulary compare directly.
+
+    Args:
+        resolution: The output record's ``resolution`` field.
+        category:   The output record's ``category`` field, if any.
+
+    Returns:
+        The label to compare against ``ground_truth.json``.
+    """
+    if resolution == "exception":
+        return _EXCEPTION_CATEGORY_LABELS.get(category or "", "unexplained")
+    return resolution
 
 
 # ---------------------------------------------------------------------------
@@ -110,15 +150,27 @@ def evaluate(
     per_category: dict[str, dict[str, int]] = {}
 
     for entity_id, gt_entry in ground_truth.items():
-        actual_resolution: str = gt_entry["resolution"]
+        actual_resolution: str = gt_entry["resolution"] or ""
 
         if entity_id not in predicted_map:
             # Missing prediction → incorrect; confusion case with predicted="missing"
             predicted_resolution = "missing"
             is_correct = False
         else:
-            predicted_resolution = predicted_map[entity_id]
+            predicted = predicted_map[entity_id]
+            predicted_resolution = canonical_label(
+                predicted["resolution"] or "", predicted["category"]
+            )
             is_correct = predicted_resolution == actual_resolution
+            expected_utr = gt_entry["bank_utr"]
+            if (
+                is_correct
+                and actual_resolution == "matched"
+                and expected_utr is not None
+                and predicted["matched_bank_row"] != expected_utr
+            ):
+                is_correct = False
+                predicted_resolution = "matched (wrong UTR)"
 
         # Per-category bookkeeping (keyed on ground-truth resolution)
         cat = actual_resolution
@@ -138,11 +190,12 @@ def evaluate(
             )
 
         # TP / FP / FN
-        if predicted_resolution == "matched" and actual_resolution == "matched":
+        predicted_matched = predicted_resolution.startswith("matched")
+        if predicted_matched and is_correct:
             tp += 1
-        elif predicted_resolution == "matched" and actual_resolution != "matched":
+        elif predicted_matched:
             fp += 1
-        elif actual_resolution == "matched" and predicted_resolution != "matched":
+        elif actual_resolution == "matched":
             fn += 1
 
     # --- Derived metrics ----------------------------------------------------
@@ -223,14 +276,15 @@ def _load_ground_truth(path: Path) -> dict[str, dict[str, str | None]]:
     return result
 
 
-def _load_output(path: Path) -> dict[str, str]:
-    """Load reconciliation_output.json into a dict mapping entity_id → resolution.
+def _load_output(path: Path) -> dict[str, dict[str, str | None]]:
+    """Load reconciliation_output.json keyed by entity_id.
 
     Args:
         path: Path to ``reconciliation_output.json``.
 
     Returns:
-        Dict mapping entity_id → resolution string.
+        Dict mapping entity_id → ``{"resolution", "category",
+        "matched_bank_row"}`` (the last two may be ``None``).
 
     Raises:
         FileNotFoundError: if the file does not exist.
@@ -248,7 +302,7 @@ def _load_output(path: Path) -> dict[str, str]:
             f"got {type(raw).__name__!r}"
         )
 
-    result: dict[str, str] = {}
+    result: dict[str, dict[str, str | None]] = {}
     for i, record in enumerate(raw):
         if not isinstance(record, dict):
             raise ValueError(
@@ -261,7 +315,13 @@ def _load_output(path: Path) -> dict[str, str]:
                 f"File '{path}': record at index {i} must have string fields "
                 f"'entity_id' and 'resolution'"
             )
-        result[entity_id] = resolution
+        category = record.get("category")
+        bank_row = record.get("matched_bank_row")
+        result[entity_id] = {
+            "resolution": resolution,
+            "category": category if isinstance(category, str) else None,
+            "matched_bank_row": bank_row if isinstance(bank_row, str) else None,
+        }
 
     return result
 
@@ -312,7 +372,7 @@ def _print_summary(report: MetricsReport) -> None:
     if report.confusion_cases:
         for case in report.confusion_cases:
             print(
-                f"  {case['entity_id']:<20}  predicted={case['predicted']:<12}"
+                f"  {case['entity_id']:<20}  predicted={case['predicted']:<18}"
                 f"  actual={case['actual']}"
             )
     else:

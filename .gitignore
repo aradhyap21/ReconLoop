@@ -24,3 +24,6 @@ htmlcov/
 dist/
 build/
 .pytest_cache/
+
+# Pipeline outputs — recreated by `python main.py`
+output/

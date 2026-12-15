@@ -67,8 +67,8 @@ def run_refund_tracer(
 
     For each residual batch, identifies ``type == "refund"`` rows and attempts
     to match each one against bank rows in period N+1 (index ``1``) and then
-    period N+2 (index ``2``) by comparing ``credit_amount`` to the row's
-    ``amount``.
+    period N+2 (index ``2``) by comparing ``credit_amount`` to the negated
+    refund ``amount`` (refund deductions appear as negative adjustment rows).
 
     **Algorithm:**
 
@@ -81,7 +81,8 @@ def run_refund_tracer(
     5. Search ``bank_rows_by_period[1]`` first, then ``bank_rows_by_period[2]``
        for a :class:`~data.loader.BankRow` where:
 
-       - ``credit_amount == expected_deduction``
+       - ``credit_amount == -expected_deduction`` (the bank books a refund
+         as a negative adjustment row)
        - ``utr not in consumed_utrs``
 
     6. Among all candidates across both periods, select the one in the
@@ -174,14 +175,15 @@ def _find_best_match(
     """Find the best matching bank row across periods 1 and 2.
 
     Searches period 1 first, then period 2.  Within each period, collects all
-    candidate rows where ``credit_amount == expected_deduction`` and the UTR
+    candidate rows where ``credit_amount == -expected_deduction`` (a negative
+    adjustment row) and the UTR
     has not been consumed.  The overall best candidate is the one in the
     lowest period index; ties within the same period are broken by the
     earliest ``value_date``.
 
     Args:
-        expected_deduction:   The amount (paise) the matching bank row must
-                              have as its ``credit_amount``.
+        expected_deduction:   The refund amount (paise); the matching bank
+                              row's ``credit_amount`` must equal its negation.
         bank_rows_by_period:  Mapping from period offset to bank rows.
         consumed_utrs:        Set of already-consumed UTR strings to exclude.
 
@@ -194,7 +196,7 @@ def _find_best_match(
         candidates = [
             r
             for r in period_rows
-            if r.credit_amount == expected_deduction and r.utr not in consumed_utrs
+            if r.credit_amount == -expected_deduction and r.utr not in consumed_utrs
         ]
         if candidates:
             # Within the same period pick the earliest value_date

@@ -1,19 +1,51 @@
 """Synthetic data generator for ReconLoop.
 
-Produces settlement_report.csv, bank_statement.csv, route_payouts.csv,
-and ground_truth.json from a fixed random seed for reproducible testing.
+Produces ``settlement_report.csv``, ``bank_statement.csv``, ``route_payouts.csv``
+and ``ground_truth.json`` from a fixed random seed for reproducible testing.
 
-CLI usage:
+Data model
+----------
+* Settlement periods are calendar weeks starting on Monday.  Period ``p`` covers
+  ``BASE_DT + 7p`` … ``BASE_DT + 7p + 6`` days (``BASE_DT`` is a Monday).
+* A settlement batch's bank credit is
+  ``Σ(amount − fee − tax)`` over its **settled payment rows** only.  Rows that
+  are on hold (open disputes) are not paid out, and refunds are never netted
+  into the batch credit (see below).
+* **Rounding drift** — three batches carry a ±1–2 paise discrepancy on the
+  *bank* side, so the tolerance pass (not the exact pass) must close them.
+* **Cross-period refunds** — each refund row (``type == "refund"``) is
+  deducted by the bank in a later period via a separate adjustment row whose
+  ``credit_amount`` is the negative refund amount.  One lands in period N+1,
+  one in period N+2.
+* **Disputed rows** — 3–5 % of rows have ``dispute_id`` set, ``on_hold=True``
+  and no ``settled_at``; they are excluded from their batch's bank credit.
+* **Null UTR** — one batch settles at the bank, but the report carries no UTR.
+* **Truncated UTR** — one batch's report UTR is a 7-character prefix shared by
+  two different bank UTRs (its own and another batch's), so it cannot be
+  attributed safely.
+* **Pending** — one batch created on the statement's last value date is not
+  settled yet and has no bank credit.
+* **Agent case** — one single-row batch whose bank credit is short by exactly
+  the GST amount (tax deducted twice).  No deterministic rule closes it; the
+  agent layer is expected to match it as ``TAX_DEDUCTION``.
+* **Unexplained** — exactly one row with a non-null UTR that matches nothing.
+
+CLI usage::
+
     python -m data.generator --seed 42 --output-dir data/generated
 """
+
+from __future__ import annotations
 
 import argparse
 import csv
 import json
+import math
 import random
 import string
 import sys
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -23,24 +55,38 @@ import numpy as np
 # Constants
 # ---------------------------------------------------------------------------
 
-# India Standard Time offset: UTC+05:30
 IST = timezone(timedelta(hours=5, minutes=30))
+"""India Standard Time (UTC+05:30)."""
 
-# Settlement methods and their T+ settlement windows (in days)
 METHODS = ["upi", "card", "netbanking", "wallet"]
 METHOD_SETTLEMENT_DAYS = {"upi": 1, "card": 2, "netbanking": 2, "wallet": 1}
 
-# Credit types
-CREDIT_TYPES = ["default"]
-
-# Dispute reasons
-DISPUTE_REASONS = ["chargeback", "fraud", "customer_dispute"]
-
-# Base datetime for generated data (2024-01-01 00:00:00 IST)
 BASE_DT = datetime(2024, 1, 1, 0, 0, 0, tzinfo=IST)
+"""Start of period 0 (2024-01-01 is a Monday)."""
 
-# Settlement periods (each ~7 days apart for cross-period refund testing)
 PERIOD_DAYS = 7
+"""Length of one settlement period in days (one calendar week)."""
+
+UTR_LENGTH = 15
+TRUNCATED_UTR_LENGTH = 7
+
+
+# ---------------------------------------------------------------------------
+# Internal structures
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _Batch:
+    """A settlement batch under construction."""
+
+    settlement_id: str
+    utr: str | None  # UTR shown in the settlement report
+    period: int
+    kind: str = "regular"  # regular | null_utr | truncated | unexplained | pending | agent
+    bank_utr: str | None = None  # UTR the bank actually used (None → no bank credit)
+    drift: int = 0
+    rows: list[dict[str, Any]] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -49,64 +95,75 @@ PERIOD_DAYS = 7
 
 
 def _rand_str(prefix: str, length: int = 8) -> str:
-    """Generate a random alphanumeric string with a given prefix."""
+    """Generate a random upper-case alphanumeric string with a given prefix."""
     chars = string.ascii_uppercase + string.digits
-    suffix = "".join(random.choices(chars, k=length))
-    return f"{prefix}{suffix}"
+    return prefix + "".join(random.choices(chars, k=length))
 
 
 def _format_dt(dt: datetime) -> str:
-    """Format a datetime as YYYY-MM-DDTHH:MM:SS+HH:MM (IST)."""
-    # Ensure timezone-aware in IST
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=IST)
-    elif dt.tzinfo != IST:
-        dt = dt.astimezone(IST)
-    # Python isoformat produces +05:30 correctly for IST offset
-    return dt.strftime("%Y-%m-%dT%H:%M:%S+05:30")
+    """Format a datetime as ``YYYY-MM-DDTHH:MM:SS+05:30`` (IST)."""
+    return dt.astimezone(IST).strftime("%Y-%m-%dT%H:%M:%S+05:30")
 
 
 def _random_amount_paise() -> int:
-    """Return a random transaction amount in paise (₹100–₹10000)."""
+    """Return a random transaction amount in paise (₹100–₹10,000)."""
     return random.randint(10_000, 1_000_000)
 
 
 def _compute_fee_tax(amount: int) -> tuple[int, int]:
-    """Compute MDR fee (~2%) and GST (18% of fee) in paise, exact."""
+    """Compute the MDR fee (2 %) and GST (18 % of fee) in paise."""
     fee = int(amount * 0.02)
     tax = int(fee * 0.18)
     return fee, tax
 
 
-def _apply_rounding_drift(fee: int, tax: int) -> tuple[int, int]:
-    """Apply ±1–2 paise rounding drift to fee or tax."""
-    drift = random.choice([-2, -1, 1, 2])
-    # Randomly drift either fee or tax
-    if random.random() < 0.5:
-        fee = max(0, fee + drift)
-    else:
-        tax = max(0, tax + drift)
-    return fee, tax
+def _random_time_in_period(period: int) -> datetime:
+    """Return a random timestamp inside settlement period *period*."""
+    return BASE_DT + timedelta(
+        days=period * PERIOD_DAYS + random.randint(0, PERIOD_DAYS - 1),
+        hours=random.randint(0, 23),
+        minutes=random.randint(0, 59),
+        seconds=random.randint(0, 59),
+    )
 
 
-def _settlement_window_deadline(created_at: datetime, method: str) -> datetime:
-    """Compute the settlement deadline for a method (T+N business days).
+def _payment_row(batch: _Batch, created_at: datetime | None = None) -> dict[str, Any]:
+    """Create a settled payment row belonging to *batch*."""
+    amount = _random_amount_paise()
+    fee, tax = _compute_fee_tax(amount)
+    method = random.choice(METHODS)
+    created = created_at if created_at is not None else _random_time_in_period(batch.period)
+    settled_at = created + timedelta(days=METHOD_SETTLEMENT_DAYS[method])
+    return {
+        "entity_id": _rand_str("pay_", 14),
+        "type": "payment",
+        "order_id": _rand_str("order_", 12),
+        "order_receipt": _rand_str("rcpt_", 10),
+        "method": method,
+        "amount": amount,
+        "fee": fee,
+        "tax": tax,
+        "credit_type": "default",
+        "settlement_id": batch.settlement_id,
+        "settlement_utr": batch.utr,
+        "on_hold": False,
+        "settled": True,
+        "dispute_id": None,
+        "created_at": created,
+        "settled_at": settled_at,
+        "description": "",
+        "_gt": None,
+    }
 
-    Weekend days extend the window by one business day each.
-    For simplicity: add settlement_days calendar days, then push past any
-    weekend days encountered (Saturday/Sunday add +1 each).
-    """
-    days = METHOD_SETTLEMENT_DAYS.get(method, 1)
-    deadline = created_at + timedelta(days=days)
-    # Extend for weekends in the window
-    current = created_at
-    extra = 0
-    for _ in range(days):
-        current += timedelta(days=1)
-        if current.weekday() >= 5:  # Saturday=5, Sunday=6
-            extra += 1
-    deadline += timedelta(days=extra)
-    return deadline
+
+def _net(row: dict[str, Any]) -> int:
+    """Net settlement value of a row in paise."""
+    return int(row["amount"]) - int(row["fee"]) - int(row["tax"])
+
+
+def _is_settled_payment(row: dict[str, Any]) -> bool:
+    """True if the row is a payment that was actually paid out."""
+    return row["type"] == "payment" and not row["on_hold"]
 
 
 # ---------------------------------------------------------------------------
@@ -115,466 +172,221 @@ def _settlement_window_deadline(created_at: datetime, method: str) -> datetime:
 
 
 def generate(seed: int, output_dir: Path) -> None:
-    """Generate synthetic reconciliation data files into output_dir.
+    """Generate synthetic reconciliation data files into *output_dir*.
 
-    Produces:
-    - settlement_report.csv  (150–300 rows, all 17 fields)
-    - bank_statement.csv     (one row per settlement batch)
-    - route_payouts.csv      (linked-account payout stubs)
-    - ground_truth.json      (resolution keyed by entity_id)
+    Produces ``settlement_report.csv`` (150–300 rows, all 17 fields),
+    ``bank_statement.csv``, ``route_payouts.csv`` and ``ground_truth.json``.
+    The same seed always yields byte-identical files.
 
     Args:
-        seed: Integer seed in [0, 2^32-1] for reproducible generation.
+        seed: Integer seed in ``[0, 2^32-1]``.
         output_dir: Directory to write all output files (created if absent).
 
     Raises:
-        ValueError: If seed is outside [0, 2^32-1].
+        ValueError: If *seed* is outside ``[0, 2^32-1]``.
     """
     if not (0 <= seed <= 2**32 - 1):
         raise ValueError(f"Seed must be in [0, 2^32-1], got {seed}")
 
     output_dir.mkdir(parents=True, exist_ok=True)
-
-    # Seed both RNGs for full reproducibility
     random.seed(seed)
     np.random.seed(seed)
 
-    # -----------------------------------------------------------------
-    # Phase 1 — decide row count and settlement batches
-    # -----------------------------------------------------------------
-    # Three special singleton rows are appended at the end:
-    #   - null_utr_batch (1 row)
-    #   - truncated_collision_batch (1 row)
-    #   - unexplained_batch (1 row)
-    # So the regular row count must be in [147, 297] to keep the total
-    # in the [150, 300] window required by the spec.
-    num_rows = random.randint(147, 297)
+    used_ids: set[str] = set()
 
-    # We'll group rows into settlement batches of 3–8 rows each.
-    # Reserve slots for mandatory special rows (see below).
-    # Special rows: ≥3 rounding drift, ≥2 cross-period refund,
-    #   3–5% disputed, ≥1 null UTR, 1 truncated-UTR collision, 1 unexplained
-
-    # Compute disputed count: 3–5% of total rows
-    disputed_count = max(1, random.randint(
-        int(num_rows * 0.03), int(num_rows * 0.05)
-    ))
-
-    # Assign row indices to special categories
-    all_indices = list(range(num_rows))
-    random.shuffle(all_indices)
-
-    rounding_drift_indices = set(all_indices[:3])           # ≥3
-    cross_period_indices = set(all_indices[3:5])            # ≥2
-    disputed_indices = set(all_indices[5: 5 + disputed_count])
-    null_utr_index = all_indices[5 + disputed_count]        # ≥1 null UTR
-
-    # The truncated-UTR collision row will be a separate batch entirely.
-    # The unexplained variance row will also be a separate batch.
-    # These don't overlap with the indices above (they're appended at the end).
-    truncated_collision_idx = num_rows       # appended
-    unexplained_idx = num_rows + 1           # appended
-    total_rows = num_rows + 2                # including special rows
+    def unique(prefix: str, length: int) -> str:
+        while True:
+            value = _rand_str(prefix, length)
+            if value not in used_ids:
+                used_ids.add(value)
+                return value
 
     # -----------------------------------------------------------------
-    # Phase 2 — generate settlement IDs and periods
+    # Phase 1 — regular batches (periods 0, 1, 2)
     # -----------------------------------------------------------------
-    # Assign rows to batches; each batch gets a unique settlement_id and a UTR.
-    # Batches have 3–8 rows each (except special singleton batches).
-
-    batches: list[dict[str, Any]] = []
-    regular_batch_size = []
-    remaining = num_rows
-
+    num_regular_rows = random.randint(142, 285)
+    batches: list[_Batch] = []
+    remaining = num_regular_rows
     while remaining > 0:
         size = min(remaining, random.randint(3, 8))
-        regular_batch_size.append(size)
+        if remaining - size in (1, 2):  # avoid a tiny trailing batch
+            size = remaining
+        utr = unique("UTR", UTR_LENGTH - 3)
+        batch = _Batch(
+            settlement_id=unique("batch_", 10),
+            utr=utr,
+            bank_utr=utr,
+            period=len(batches) % 3,
+        )
+        batch.rows = [_payment_row(batch) for _ in range(size)]
+        batches.append(batch)
         remaining -= size
 
-    # Assign period offset (0, 1, 2) — cross-period refunds land in N+1 or N+2
-    num_batches = len(regular_batch_size)
-    for i, size in enumerate(regular_batch_size):
-        period = i % 3  # cycle through 3 periods
-        sid = _rand_str("batch_", 10)
-        utr = _rand_str("UTR", 12)
-        batches.append({
-            "settlement_id": sid,
-            "utr": utr,
-            "period": period,
-            "size": size,
-        })
+    # -----------------------------------------------------------------
+    # Phase 2 — special batches
+    # -----------------------------------------------------------------
+    null_batch = _Batch(unique("batch_null_", 8), None, random.randint(0, 2), "null_utr")
+    null_batch.bank_utr = unique("UTR", UTR_LENGTH - 3)
+    null_batch.rows = [_payment_row(null_batch) for _ in range(random.randint(1, 2))]
 
-    # Special batch: null UTR (≥1 batch where all UTRs are null)
-    null_utr_batch = {
-        "settlement_id": _rand_str("batch_null_", 8),
-        "utr": None,
-        "period": 0,
-        "size": 1,  # the single null_utr_index row
-    }
+    prefix = batches[0].utr[:TRUNCATED_UTR_LENGTH]  # type: ignore[index]
+    trunc_full_utr = prefix + _rand_str("", UTR_LENGTH - TRUNCATED_UTR_LENGTH)
+    while trunc_full_utr in used_ids:
+        trunc_full_utr = prefix + _rand_str("", UTR_LENGTH - TRUNCATED_UTR_LENGTH)
+    used_ids.add(trunc_full_utr)
+    trunc_batch = _Batch(unique("batch_trunc_", 8), prefix, random.randint(0, 2), "truncated")
+    trunc_batch.bank_utr = trunc_full_utr
+    trunc_batch.rows = [_payment_row(trunc_batch)]
 
-    # Special batch: truncated-UTR collision
-    # UTR is a proper prefix of another batch's UTR, ≥8 chars shorter
-    source_utr = batches[0]["utr"]  # borrow from first batch for collision
-    # Make truncated = first 4 chars of source_utr (ensures it's ≥8 chars shorter for long UTRs)
-    truncated_utr = source_utr[:4]
-    truncated_collision_batch = {
-        "settlement_id": _rand_str("batch_trunc_", 8),
-        "utr": truncated_utr,
-        "period": 0,
-        "size": 1,
-    }
+    agent_utr = unique("UTR", UTR_LENGTH - 3)
+    agent_batch = _Batch(unique("batch_", 10), agent_utr, random.randint(0, 2), "agent")
+    agent_batch.bank_utr = agent_utr
+    agent_batch.rows = [_payment_row(agent_batch)]
 
-    # Special batch: genuinely unexplained variance
-    # Has a valid non-null UTR but intentionally won't appear in bank statement
-    unexplained_utr = _rand_str("UTR_unexp_", 10)
-    unexplained_batch = {
-        "settlement_id": _rand_str("batch_unexp_", 8),
-        "utr": unexplained_utr,
-        "period": 0,
-        "size": 1,
-    }
-
-    all_batches = batches + [null_utr_batch, truncated_collision_batch, unexplained_batch]
+    unexp_batch = _Batch(unique("batch_unexp_", 8), unique("UTR", UTR_LENGTH - 3),
+                         random.randint(0, 1), "unexplained")
+    unexp_batch.rows = [_payment_row(unexp_batch)]
 
     # -----------------------------------------------------------------
-    # Phase 3 — generate individual rows
+    # Phase 3 — rounding drift (bank side, 3 batches)
     # -----------------------------------------------------------------
-    rows: list[dict[str, Any]] = []
-    row_index = 0
+    order = list(range(len(batches)))
+    random.shuffle(order)
+    for idx in order[:3]:
+        batches[idx].drift = random.choice([-2, -1, 1, 2])
 
-    # Flatten batches into row assignments
-    row_batch_map: list[dict[str, Any]] = []
-    for b in all_batches:
-        for _ in range(b["size"]):
-            row_batch_map.append(b)
+    # -----------------------------------------------------------------
+    # Phase 4 — cross-period refunds and disputes (one special row per batch)
+    # -----------------------------------------------------------------
+    eligible = [b for b in batches if len(b.rows) >= 3]
+    random.shuffle(eligible)
+    p0 = [b for b in eligible if b.period == 0]
+    p1 = [b for b in eligible if b.period == 1]
+    refund_plan = [(p0.pop(0), 1), (p1.pop(0), 2)]  # (batch, period offset)
+    refund_batches = {b.settlement_id for b, _ in refund_plan}
 
-    # Also add the three special single-row batches
-    row_batch_map.append(null_utr_batch)    # the null_utr_index row
-    row_batch_map.append(truncated_collision_batch)
-    row_batch_map.append(unexplained_batch)
-
-    # Rebuild: iterate all_batches properly with correct indices
-    # Reset and rebuild row list from scratch
-    rows = []
-    entity_rows: list[dict[str, Any]] = []
-
-    row_cursor = 0
-    batch_row_indices: dict[str, list[int]] = {}  # settlement_id → list of row indices
-
-    for b in all_batches:
-        sid = b["settlement_id"]
-        batch_row_indices[sid] = []
-        for _ in range(b["size"]):
-            batch_row_indices[sid].append(row_cursor)
-            row_cursor += 1
-
-    # Now generate actual row data
-    total_rows_actual = row_cursor
-
-    # Re-randomize special index assignments to fit actual total
-    all_idx = list(range(total_rows_actual))
-    random.shuffle(all_idx)
-
-    # Re-assign special categories using first available normal-batch rows
-    # (excluding indices from special batches)
-    special_batch_sids = {
-        null_utr_batch["settlement_id"],
-        truncated_collision_batch["settlement_id"],
-        unexplained_batch["settlement_id"],
-    }
-
-    normal_indices = []
-    for b in batches:  # only regular batches
-        normal_indices.extend(batch_row_indices[b["settlement_id"]])
-
-    random.shuffle(normal_indices)
-    rounding_drift_set = set(normal_indices[:3])
-    cross_period_set = set(normal_indices[3:5])
-
-    disputed_count_actual = max(1, int(len(normal_indices) * 0.04))
-    disputed_set = set(normal_indices[5: 5 + disputed_count_actual])
-
-    # Build index → batch lookup
-    index_to_batch: dict[int, dict[str, Any]] = {}
-    for b in all_batches:
-        for idx in batch_row_indices[b["settlement_id"]]:
-            index_to_batch[idx] = b
-
-    # Generate each row
-    for i in range(total_rows_actual):
-        b = index_to_batch[i]
-        sid = b["settlement_id"]
-        period = b["period"]
-
-        entity_id: str
-        row_type: str
-
-        # Determine if cross-period refund row
-        if i in cross_period_set:
-            entity_id = _rand_str("rfnd_", 14)
-            row_type = "refund"
-        else:
-            entity_id = _rand_str("pay_", 14)
-            row_type = "payment"
-
-        method = random.choice(METHODS)
-        order_id = _rand_str("order_", 12)
-        order_receipt = _rand_str("rcpt_", 10)
-
-        amount = _random_amount_paise()
-        fee, tax = _compute_fee_tax(amount)
-
-        # Apply rounding drift if this row is in the drift set
-        if i in rounding_drift_set:
-            fee, tax = _apply_rounding_drift(fee, tax)
-
-        credit_type = "default"
-
-        # settlement_utr: None for null_utr_batch rows
-        if sid == null_utr_batch["settlement_id"]:
-            settlement_utr = None
-        elif sid == truncated_collision_batch["settlement_id"]:
-            settlement_utr = b["utr"]  # truncated UTR
-        else:
-            settlement_utr = b["utr"]
-
-        on_hold = False
-        settled = True
-        dispute_id = None
-
-        # Disputed rows
-        if i in disputed_set:
-            on_hold = True
-            settled = False
-            dispute_id = _rand_str("disp_", 10)
-
-        # Timestamps
-        # created_at: within the settlement period
-        period_offset_days = period * PERIOD_DAYS
-        created_at = BASE_DT + timedelta(
-            days=period_offset_days + random.randint(0, PERIOD_DAYS - 1),
-            hours=random.randint(0, 23),
-            minutes=random.randint(0, 59),
-            seconds=random.randint(0, 59),
-        )
-
-        # settled_at: T+settlement_days after created_at (or None if on_hold)
-        if on_hold or not settled:
-            settled_at = None
-        else:
-            settlement_days = METHOD_SETTLEMENT_DAYS.get(method, 1)
-            settled_at = created_at + timedelta(days=settlement_days)
-
-        description = f"Settlement for {entity_id}"
-
-        row: dict[str, Any] = {
-            "entity_id": entity_id,
-            "type": row_type,
-            "order_id": order_id,
-            "order_receipt": order_receipt,
-            "method": method,
+    refund_adjustments: list[dict[str, Any]] = []
+    used_refund_amounts: set[int] = set()
+    for batch, offset in refund_plan:
+        amount = random.randint(5_000, 200_000)
+        while amount in used_refund_amounts:
+            amount = random.randint(5_000, 200_000)
+        used_refund_amounts.add(amount)
+        row = _payment_row(batch)
+        adj_utr = unique("RFND", UTR_LENGTH - 4)
+        value_day = (BASE_DT + timedelta(
+            days=(batch.period + offset) * PERIOD_DAYS + random.randint(0, PERIOD_DAYS - 1)
+        )).date()
+        row.update({
+            "entity_id": unique("rfnd_", 14),
+            "type": "refund",
             "amount": amount,
-            "fee": fee,
-            "tax": tax,
-            "credit_type": credit_type,
-            "settlement_id": sid,
-            "settlement_utr": settlement_utr,
-            "on_hold": on_hold,
-            "settled": settled,
-            "dispute_id": dispute_id,
-            "created_at": created_at,
-            "settled_at": settled_at,
-            "description": description,
-            # Internal metadata (not written to CSV)
-            "_period": period,
-            "_is_rounding_drift": i in rounding_drift_set,
-            "_is_cross_period": i in cross_period_set,
-            "_is_disputed": i in disputed_set,
-            "_batch": b,
-        }
-        rows.append(row)
+            "fee": 0,
+            "tax": 0,
+            "settled_at": datetime(value_day.year, value_day.month, value_day.day,
+                                   10, 0, 0, tzinfo=IST),
+            "_gt": ("matched", adj_utr),
+        })
+        batch.rows.append(row)
+        refund_adjustments.append({
+            "value_date": value_day,
+            "narration": "RAZORPAY REFUND ADJ",
+            "utr": adj_utr,
+            "credit_amount": -amount,
+        })
 
-    # -----------------------------------------------------------------
-    # Phase 4 — compute bank statement credit amounts
-    # -----------------------------------------------------------------
-    # credit_amount = Σ(amount) − Σ(fee+tax) − Σ(refund amounts) per batch
-
-    batch_rows: dict[str, list[dict[str, Any]]] = {}
-    for row in rows:
-        sid = row["settlement_id"]
-        if sid not in batch_rows:
-            batch_rows[sid] = []
-        batch_rows[sid].append(row)
-
-    bank_rows: list[dict[str, Any]] = []
-
-    for b in all_batches:
-        sid = b["settlement_id"]
-        utr = b["utr"]
-        period = b["period"]
-
-        # Skip unexplained batch — intentionally no bank entry
-        if sid == unexplained_batch["settlement_id"]:
-            continue
-
-        # Skip null UTR batch — no UTR to match
-        if sid == null_utr_batch["settlement_id"]:
-            continue
-
-        batch = batch_rows.get(sid, [])
-        if not batch:
-            continue
-
-        sum_amount = sum(r["amount"] for r in batch)
-        sum_fee_tax = sum(r["fee"] + r["tax"] for r in batch)
-        sum_refund = sum(r["amount"] for r in batch if r["type"] == "refund")
-
-        credit_amount = sum_amount - sum_fee_tax - sum_refund
-
-        # value_date: settled_at date of the latest row in the batch, or a computed date
-        latest_settled = max(
-            (r["settled_at"] for r in batch if r["settled_at"] is not None),
-            default=None,
-        )
-        if latest_settled is not None:
-            value_date = latest_settled.date()
-        else:
-            # Fallback: use created_at + settlement window for method
-            method = batch[0]["method"]
-            value_date = (
-                batch[0]["created_at"] + timedelta(days=METHOD_SETTLEMENT_DAYS.get(method, 1))
-            ).date()
-
-        # narration: standard bank narration format
-        narration = f"NEFT/IMPS CR {utr} RAZORPAY"
-
-        bank_rows.append({
-            "value_date": value_date,
-            "narration": narration,
-            "utr": utr,
-            "credit_amount": credit_amount,
-            "_period": period,
-            "_settlement_id": sid,
+    total_rows = (
+        sum(len(b.rows) for b in batches)
+        + len(null_batch.rows) + 1 + 1 + 1  # truncated, agent, unexplained
+    )
+    pending_size = random.randint(2, 3)
+    total_rows += pending_size
+    disputed_count = min(
+        max(math.ceil(total_rows * 0.03), round(total_rows * 0.04)),
+        math.floor(total_rows * 0.05),
+    )
+    dispute_pool = [b for b in eligible if b.period in (0, 1) and b.settlement_id not in refund_batches]
+    for batch in dispute_pool[:disputed_count]:
+        row = random.choice([r for r in batch.rows if r["type"] == "payment"])
+        row.update({
+            "on_hold": True,
+            "settled": False,
+            "settled_at": None,
+            "dispute_id": unique("disp_", 10),
+            "_gt": ("disputed", None),
         })
 
     # -----------------------------------------------------------------
-    # Phase 5 — build ground_truth.json
+    # Phase 5 — bank credits
     # -----------------------------------------------------------------
-    # Determine resolution for each entity_id at generation time.
+    bank_rows: list[dict[str, Any]] = []
+    credit_batches = batches + [null_batch, trunc_batch, agent_batch]
+    for batch in credit_batches:
+        paid = [r for r in batch.rows if _is_settled_payment(r)]
+        credit = sum(_net(r) for r in paid) + batch.drift
+        if batch.kind == "agent":
+            credit -= int(paid[0]["tax"])  # GST deducted a second time
+        value_day = max(r["settled_at"] for r in paid).date()
+        bank_rows.append({
+            "value_date": value_day,
+            "narration": f"NEFT CR {batch.bank_utr} RAZORPAY SETTLEMENT",
+            "utr": batch.bank_utr,
+            "credit_amount": credit,
+        })
+    bank_rows.extend(refund_adjustments)
 
-    # Build bank UTR → bank row lookup
-    bank_utr_map: dict[str, dict[str, Any]] = {
-        br["utr"]: br for br in bank_rows if br["utr"] is not None
+    # The unexplained row must not resemble any bank credit (±5 %, ±4 days).
+    unexp_row = unexp_batch.rows[0]
+    while any(
+        abs(br["credit_amount"] - _net(unexp_row)) <= 0.05 * _net(unexp_row)
+        and abs((br["value_date"] - unexp_row["created_at"].date()).days) <= 4
+        for br in bank_rows
+    ):
+        amount = _random_amount_paise()
+        unexp_row["amount"] = amount
+        unexp_row["fee"], unexp_row["tax"] = _compute_fee_tax(amount)
+
+    statement_end: date = max(br["value_date"] for br in bank_rows)
+
+    # -----------------------------------------------------------------
+    # Phase 6 — pending batch (created on the statement's last day)
+    # -----------------------------------------------------------------
+    pending_period = (statement_end - BASE_DT.date()).days // PERIOD_DAYS
+    pending_batch = _Batch(unique("batch_pend_", 8), None, pending_period, "pending")
+    for _ in range(pending_size):
+        created = datetime(statement_end.year, statement_end.month, statement_end.day,
+                           random.randint(0, 22), random.randint(0, 59), 0, tzinfo=IST)
+        row = _payment_row(pending_batch, created_at=created)
+        row.update({"settled": False, "settled_at": None, "_gt": ("pending", None)})
+        pending_batch.rows.append(row)
+
+    # -----------------------------------------------------------------
+    # Phase 7 — ground truth
+    # -----------------------------------------------------------------
+    special_gt: dict[str, tuple[str, str | None]] = {
+        "null_utr": ("data_insufficient", None),
+        "truncated": ("data_insufficient", None),
+        "unexplained": ("unexplained", None),
+        "pending": ("pending", None),
     }
-
+    all_batches = batches + [null_batch, trunc_batch, agent_batch, unexp_batch, pending_batch]
+    all_rows: list[dict[str, Any]] = []
     ground_truth: dict[str, dict[str, Any]] = {}
-
-    for row in rows:
-        entity_id = row["entity_id"]
-        sid = row["settlement_id"]
-        b = row["_batch"]
-
-        # Genuinely unexplained: the unexplained_batch row
-        if sid == unexplained_batch["settlement_id"]:
-            ground_truth[entity_id] = {
-                "resolution": "unexplained",
-                "bank_utr": None,
-            }
-            continue
-
-        # Null UTR batch → data_insufficient
-        if sid == null_utr_batch["settlement_id"]:
-            ground_truth[entity_id] = {
-                "resolution": "data_insufficient",
-                "bank_utr": None,
-            }
-            continue
-
-        # Disputed rows → disputed
-        if row["_is_disputed"]:
-            ground_truth[entity_id] = {
-                "resolution": "disputed",
-                "bank_utr": None,
-            }
-            continue
-
-        # Cross-period refunds: matched via cross-period refund tracer
-        if row["_is_cross_period"]:
-            utr = b.get("utr")
-            # Find the bank row for a later period
-            # The cross-period refund's bank entry is in period N+1
-            later_period = row["_period"] + 1
-            matching_bank = next(
-                (br for br in bank_rows if br["_period"] == later_period and br["_settlement_id"] == sid),
-                None,
-            )
-            if matching_bank:
-                ground_truth[entity_id] = {
-                    "resolution": "matched",
-                    "bank_utr": matching_bank["utr"],
-                }
+    for batch in all_batches:
+        for row in batch.rows:
+            outcome: tuple[str, str | None]
+            if row["_gt"] is not None:
+                outcome = row["_gt"]
+            elif batch.kind in special_gt:
+                outcome = special_gt[batch.kind]
             else:
-                # Still matched via the same-batch bank row
-                bank_row = bank_utr_map.get(b["utr"]) if b.get("utr") else None
-                if bank_row:
-                    ground_truth[entity_id] = {
-                        "resolution": "matched",
-                        "bank_utr": bank_row["utr"],
-                    }
-                else:
-                    ground_truth[entity_id] = {
-                        "resolution": "unexplained",
-                        "bank_utr": None,
-                    }
-            continue
-
-        # Truncated-UTR collision batch
-        if sid == truncated_collision_batch["settlement_id"]:
-            # The truncated UTR won't match any bank row exactly (it's a prefix, not the full UTR)
-            # so this becomes data_insufficient or pending based on the state classifier
-            ground_truth[entity_id] = {
-                "resolution": "data_insufficient",
-                "bank_utr": None,
-            }
-            continue
-
-        # Normal matched rows: UTR in bank statement
-        utr = b.get("utr")
-        if utr and utr in bank_utr_map:
-            bank_row = bank_utr_map[utr]
-            # Check if rounding drift applies
-            batch = batch_rows[sid]
-            sum_amount = sum(r["amount"] for r in batch)
-            sum_fee_tax = sum(r["fee"] + r["tax"] for r in batch)
-            sum_refund = sum(r["amount"] for r in batch if r["type"] == "refund")
-            net = sum_amount - sum_fee_tax - sum_refund
-            diff = abs(net - bank_row["credit_amount"])
-
-            if diff == 0 or diff <= 2:
-                ground_truth[entity_id] = {
-                    "resolution": "matched",
-                    "bank_utr": utr,
-                }
-            else:
-                ground_truth[entity_id] = {
-                    "resolution": "unexplained",
-                    "bank_utr": None,
-                }
-        else:
-            # No UTR or no bank row → pending or data_insufficient
-            if row["settled_at"] is None:
-                ground_truth[entity_id] = {
-                    "resolution": "pending",
-                    "bank_utr": None,
-                }
-            else:
-                ground_truth[entity_id] = {
-                    "resolution": "data_insufficient",
-                    "bank_utr": None,
-                }
+                outcome = ("matched", batch.bank_utr)
+            ground_truth[row["entity_id"]] = {"resolution": outcome[0], "bank_utr": outcome[1]}
+            row["description"] = f"{row['type'].capitalize()} {row['order_id']}"
+            all_rows.append(row)
 
     # -----------------------------------------------------------------
-    # Phase 6 — write settlement_report.csv
+    # Phase 8 — write files
     # -----------------------------------------------------------------
     settlement_fieldnames = [
         "entity_id", "type", "order_id", "order_receipt", "method",
@@ -582,90 +394,43 @@ def generate(seed: int, output_dir: Path) -> None:
         "settlement_utr", "on_hold", "settled", "dispute_id",
         "created_at", "settled_at", "description",
     ]
-
-    settlement_path = output_dir / "settlement_report.csv"
-    with open(settlement_path, "w", newline="", encoding="utf-8") as f:
+    with open(output_dir / "settlement_report.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=settlement_fieldnames)
         writer.writeheader()
-        for row in rows:
+        for row in all_rows:
             writer.writerow({
-                "entity_id": row["entity_id"],
-                "type": row["type"],
-                "order_id": row["order_id"],
-                "order_receipt": row["order_receipt"],
-                "method": row["method"],
-                "amount": row["amount"],
-                "fee": row["fee"],
-                "tax": row["tax"],
-                "credit_type": row["credit_type"],
-                "settlement_id": row["settlement_id"],
-                "settlement_utr": row["settlement_utr"] if row["settlement_utr"] is not None else "",
+                **{k: row[k] for k in settlement_fieldnames},
+                "settlement_utr": row["settlement_utr"] or "",
                 "on_hold": str(row["on_hold"]).lower(),
                 "settled": str(row["settled"]).lower(),
-                "dispute_id": row["dispute_id"] if row["dispute_id"] is not None else "",
+                "dispute_id": row["dispute_id"] or "",
                 "created_at": _format_dt(row["created_at"]),
-                "settled_at": _format_dt(row["settled_at"]) if row["settled_at"] is not None else "",
-                "description": row["description"],
+                "settled_at": _format_dt(row["settled_at"]) if row["settled_at"] else "",
             })
 
-    # -----------------------------------------------------------------
-    # Phase 7 — write bank_statement.csv
-    # -----------------------------------------------------------------
-    bank_fieldnames = ["value_date", "narration", "utr", "credit_amount"]
-
-    bank_path = output_dir / "bank_statement.csv"
-    with open(bank_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=bank_fieldnames)
+    bank_rows.sort(key=lambda br: (br["value_date"], br["utr"]))
+    with open(output_dir / "bank_statement.csv", "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=["value_date", "narration", "utr", "credit_amount"])
         writer.writeheader()
         for br in bank_rows:
-            writer.writerow({
-                "value_date": br["value_date"].strftime("%Y-%m-%d"),
-                "narration": br["narration"],
-                "utr": br["utr"],
-                "credit_amount": br["credit_amount"],
-            })
+            writer.writerow({**br, "value_date": br["value_date"].isoformat()})
 
-    # -----------------------------------------------------------------
-    # Phase 8 — write route_payouts.csv
-    # -----------------------------------------------------------------
-    # Stub linked-account payout records (one per regular batch)
     route_fieldnames = ["payout_id", "settlement_id", "linked_account_id", "amount", "status", "created_at"]
-
-    route_path = output_dir / "route_payouts.csv"
-    with open(route_path, "w", newline="", encoding="utf-8") as f:
+    with open(output_dir / "route_payouts.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=route_fieldnames)
         writer.writeheader()
-        for b in batches[:10]:  # limit to 10 stubs
-            batch = batch_rows.get(b["settlement_id"], [])
-            if not batch:
-                continue
-            payout_amount = sum(r["amount"] for r in batch)
-            created_at = batch[0]["created_at"]
+        for batch in batches[:10]:
             writer.writerow({
-                "payout_id": _rand_str("pout_", 12),
-                "settlement_id": b["settlement_id"],
-                "linked_account_id": _rand_str("acc_", 10),
-                "amount": payout_amount,
+                "payout_id": unique("pout_", 12),
+                "settlement_id": batch.settlement_id,
+                "linked_account_id": unique("acc_", 10),
+                "amount": sum(r["amount"] for r in batch.rows if r["type"] == "payment"),
                 "status": "processed",
-                "created_at": _format_dt(created_at),
+                "created_at": _format_dt(batch.rows[0]["created_at"]),
             })
 
-    # -----------------------------------------------------------------
-    # Phase 9 — write ground_truth.json
-    # -----------------------------------------------------------------
-    gt_path = output_dir / "ground_truth.json"
-    # Convert to the required format: only include resolution and bank_utr
-    gt_output: dict[str, dict[str, Any]] = {}
-    for entity_id, entry in ground_truth.items():
-        gt_entry: dict[str, Any] = {"resolution": entry["resolution"]}
-        if entry.get("bank_utr") is not None:
-            gt_entry["bank_utr"] = entry["bank_utr"]
-        else:
-            gt_entry["bank_utr"] = None
-        gt_output[entity_id] = gt_entry
-
-    with open(gt_path, "w", encoding="utf-8") as f:
-        json.dump(gt_output, f, indent=2, ensure_ascii=False)
+    with open(output_dir / "ground_truth.json", "w", encoding="utf-8") as f:
+        json.dump(ground_truth, f, indent=2, ensure_ascii=False)
 
 
 # ---------------------------------------------------------------------------
@@ -674,60 +439,29 @@ def generate(seed: int, output_dir: Path) -> None:
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    """Parse CLI arguments for the data generator.
-
-    Args:
-        argv: Argument list (defaults to sys.argv[1:]).
-
-    Returns:
-        Parsed namespace with ``seed`` and ``output_dir`` attributes.
-    """
-    parser = argparse.ArgumentParser(
-        description="Generate synthetic settlement data for ReconLoop."
-    )
-    parser.add_argument(
-        "--seed",
-        type=int,
-        default=42,
-        help="Random seed N in [0, 2^32-1] for reproducible generation.",
-    )
-    parser.add_argument(
-        "--output-dir",
-        type=Path,
-        default=Path("data/generated"),
-        help="Directory to write output files into.",
-    )
+    """Parse CLI arguments for the data generator."""
+    parser = argparse.ArgumentParser(description="Generate synthetic settlement data for ReconLoop.")
+    parser.add_argument("--seed", type=int, default=42,
+                        help="Random seed N in [0, 2^32-1] for reproducible generation.")
+    parser.add_argument("--output-dir", type=Path, default=Path("data/generated"),
+                        help="Directory to write output files into.")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point for the data generator.
 
-    Args:
-        argv: Argument list (defaults to sys.argv[1:]).
-
     Returns:
         Exit code (0 on success, 1 on error).
     """
     args = _parse_args(argv)
-
-    seed: int = args.seed
-    if not (0 <= seed <= 2**32 - 1):
-        print(
-            f"Error: --seed must be an integer in [0, 2^32-1], got {seed}",
-            file=sys.stderr,
-        )
-        return 1
-
-    output_dir: Path = args.output_dir
-
     try:
-        generate(seed=seed, output_dir=output_dir)
-        print(f"Generated data in {output_dir} (seed={seed})")
-        return 0
+        generate(seed=args.seed, output_dir=args.output_dir)
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
+    print(f"Generated data in {args.output_dir} (seed={args.seed})")
+    return 0
 
 
 if __name__ == "__main__":

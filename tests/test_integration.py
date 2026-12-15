@@ -1,0 +1,248 @@
+"""End-to-end tests for the ReconLoop pipeline (main.py).
+
+The agent layer runs for real against a scripted fake Anthropic client, so the
+whole loop (request → tool call → tool result → final JSON) is exercised
+without network access.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import main as pipeline
+from agent.agent import AgentRunStats, run_agent_layer
+from agent.tools import TOOL_REGISTRY
+from data.generator import generate
+from data.loader import BankRow, SettlementRow
+
+SEED = 42
+
+
+# ---------------------------------------------------------------------------
+# Scripted fake client
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _Block:
+    type: str
+    text: str = ""
+    name: str = ""
+    id: str = ""
+    input: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class _Usage:
+    input_tokens: int = 200
+    output_tokens: int = 50
+
+
+@dataclass
+class _Response:
+    content: list[_Block]
+    stop_reason: str
+    model: str = "claude-sonnet-5-5"
+    usage: _Usage = field(default_factory=_Usage)
+
+
+_FIELD = re.compile(r"^\s+(\w+):\s+(\S+)", re.MULTILINE)
+_CANDIDATE = re.compile(r"UTR: (\S+), date: \S+, credit: (-?\d+) paise")
+
+
+class _FakeMessages:
+    """Behaves like a careful model: measure the first candidate, then decide."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    def create(self, **kwargs: Any) -> _Response:
+        self.calls.append(kwargs)
+        messages = kwargs["messages"]
+        first = messages[0]["content"]
+        fields = dict(_FIELD.findall(first))
+        candidates = _CANDIDATE.findall(first)
+
+        if len(messages) == 1:
+            if not candidates:
+                return self._final("exception", None, 0.9, "UNEXPLAINED",
+                                   "No bank credit is close to this transaction.")
+            utr, credit = candidates[0]
+            pair = {
+                "settlement_row": {k: int(fields[k]) for k in ("amount", "fee", "tax")},
+                "bank_row": {"utr": utr, "credit_amount": int(credit)},
+            }
+            return _Response(
+                content=[_Block(type="tool_use", name="compute_variance", id="tu_1",
+                                input={"candidate_pair": pair})],
+                stop_reason="tool_use",
+            )
+
+        result = json.loads(messages[-1]["content"][0]["content"])
+        utr = candidates[0][0]
+        if result.get("likely_category") in ("TAX_DEDUCTION", "FEE_DEDUCTION"):
+            return self._final("matched", utr, 0.93, result["likely_category"],
+                               "The bank credit is short by exactly one deduction.")
+        return self._final("exception", None, 0.8, "UNEXPLAINED",
+                           "The gap is not explained by any deduction.")
+
+    @staticmethod
+    def _final(resolution: str, utr: str | None, confidence: float,
+               category: str, rationale: str) -> _Response:
+        payload = {"resolution": resolution, "matched_bank_row": utr,
+                   "confidence": confidence, "category": category, "rationale": rationale}
+        return _Response(content=[_Block(type="text", text=json.dumps(payload))],
+                         stop_reason="end_turn")
+
+
+class _FakeBeta:
+    def __init__(self) -> None:
+        self.messages = _FakeMessages()
+
+
+class FakeClient:
+    """Minimal stand-in for ``anthropic.Anthropic`` (only ``beta.messages``)."""
+
+    def __init__(self) -> None:
+        self.beta = _FakeBeta()
+
+
+def _fake_runner(client: FakeClient) -> pipeline.AgentRunner:
+    def runner(rows: list[SettlementRow], bank_rows: list[BankRow],
+               stats: AgentRunStats, trace_dir: Path | None) -> list[Any]:
+        return run_agent_layer(rows, bank_rows, client, TOOL_REGISTRY,  # type: ignore[arg-type]
+                               stats, trace_dir)
+    return runner
+
+
+@pytest.fixture()
+def dataset(tmp_path: Path) -> Path:
+    data_dir = tmp_path / "data"
+    generate(SEED, data_dir)
+    return data_dir
+
+
+def _gt(data_dir: Path) -> dict[str, Any]:
+    return json.loads((data_dir / "ground_truth.json").read_text())
+
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+
+
+def test_full_pipeline_with_agent(dataset: Path, tmp_path: Path,
+                                  caplog: pytest.LogCaptureFixture) -> None:
+    client = FakeClient()
+    out = tmp_path / "out"
+    with caplog.at_level(logging.WARNING):
+        result = pipeline.run_pipeline(dataset, out, agent_runner=_fake_runner(client))
+
+    records = json.loads((out / "reconciliation_output.json").read_text())
+    gt = _gt(dataset)
+    assert len(records) == len(gt)
+    assert {r["entity_id"] for r in records} == set(gt)
+
+    metrics = json.loads((out / "metrics.json").read_text())
+    assert set(metrics) == {"match_rate", "precision", "recall", "per_category", "confusion_cases"}
+    assert metrics["match_rate"] == 1.0 and metrics["precision"] == 1.0
+    assert "100% match rate" in caplog.text  # Requirement 7.4 warning
+
+    # Every layer contributed
+    assert set(result.layer_counts) == {"exact", "tolerance", "refund_tracer",
+                                        "state_classifier", "agent"}
+    assert result.agent_status == "ran"
+
+    # The agent matched the GST case through a real tool call
+    agent_records = [r for r in records if r["resolved_by"] == "agent"]
+    matched = [r for r in agent_records if r["resolution"] == "matched"]
+    assert len(matched) == 1 and matched[0]["category"] == "TAX_DEDUCTION"
+    assert result.agent_stats.tool_calls >= 1
+    assert (out / "agent_traces" / f"{matched[0]['entity_id']}.json").exists()
+
+    summary = json.loads((out / "run_summary.json").read_text())
+    assert summary["total_transactions"] == len(gt)
+    assert summary["deterministic_share"] >= 0.85
+    assert summary["agent"]["api_calls"] == len(client.beta.messages.calls)
+
+
+def test_pipeline_without_agent(dataset: Path, tmp_path: Path) -> None:
+    result = pipeline.run_pipeline(dataset, tmp_path / "out", use_agent=False)
+    assert result.agent_status == "disabled"
+    assert result.metrics is not None
+    assert 0.98 < result.metrics.match_rate < 1.0
+    assert result.metrics.precision == 1.0
+    assert [c["actual"] for c in result.metrics.confusion_cases] == ["matched"]
+
+
+def test_every_record_has_required_fields_and_valid_values(dataset: Path, tmp_path: Path) -> None:
+    pipeline.run_pipeline(dataset, tmp_path / "out", use_agent=False, evaluate_output=False)
+    records = json.loads((tmp_path / "out" / "reconciliation_output.json").read_text())
+    assert not (tmp_path / "out" / "metrics.json").exists()
+    for r in records:
+        assert set(r) == {"entity_id", "resolution", "matched_bank_row", "confidence",
+                          "category", "rationale", "resolved_by"}
+        assert r["resolution"] in {"matched", "pending", "exception", "unresolved"}
+        assert (r["matched_bank_row"] is not None) == (r["resolution"] == "matched")
+        assert 0.0 <= r["confidence"] <= 1.0
+        assert r["rationale"]
+
+
+def test_ground_truth_not_read_before_evaluation(dataset: Path, tmp_path: Path,
+                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement 7.6: matching and agent phases never open ground_truth.json."""
+    (dataset / "ground_truth.json").rename(dataset / "hidden_gt.json")
+    result = pipeline.run_pipeline(dataset, tmp_path / "out", use_agent=False,
+                                   evaluate_output=False)
+    assert len(result.records) > 0
+
+
+def test_no_credentials_reports_unavailable(dataset: Path, tmp_path: Path,
+                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+
+    class _NoCreds:
+        api_key = auth_token = credentials = None
+
+    monkeypatch.setattr(pipeline, "make_client", lambda: _NoCreds())
+    result = pipeline.run_pipeline(dataset, tmp_path / "out")
+    assert result.agent_status == "no_credentials"
+    agent_rows = [r for r in result.records if r.resolved_by == "agent"]
+    assert agent_rows and all(r.category == "UNEXPLAINED" for r in agent_rows)
+
+
+def test_as_of_override_changes_pending(dataset: Path, tmp_path: Path) -> None:
+    from datetime import date
+
+    result = pipeline.run_pipeline(dataset, tmp_path / "out", use_agent=False,
+                                   as_of=date(2030, 1, 1), evaluate_output=False)
+    assert not any(r.resolution == "pending" for r in result.records)
+
+
+def test_cli_success_and_failure(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    data_dir, out_dir = tmp_path / "d", tmp_path / "o"
+    code = pipeline.main(["--seed", "7", "--data-dir", str(data_dir),
+                          "--output-dir", str(out_dir), "--no-agent", "--log-level", "WARNING"])
+    assert code == 0
+    assert (out_dir / "reconciliation_output.json").exists()
+    assert "Run summary" in capsys.readouterr().out
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert pipeline.main(["--skip-generate", "--data-dir", str(empty),
+                          "--output-dir", str(out_dir), "--log-level", "ERROR"]) == 1
+
+
+def test_week_index_is_monday_based() -> None:
+    from datetime import date
+
+    assert pipeline.week_index(date(2024, 1, 1)) == pipeline.week_index(date(2024, 1, 7))
+    assert pipeline.week_index(date(2024, 1, 8)) == pipeline.week_index(date(2024, 1, 1)) + 1

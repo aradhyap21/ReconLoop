@@ -14,7 +14,7 @@ ReconLoop is a settlement reconciliation agent built for the Razorpay AI Buildat
 - **Route_Payouts**: Source C (stretch) — a CSV file (`route_payouts.csv`) containing linked-account payout records.
 - **Ground_Truth**: A JSON file (`ground_truth.json`) containing the correct resolution for every transaction, used only by the evaluation harness.
 - **Deterministic_Matcher**: The rule-based engine that resolves transactions through exact match, tolerance match, cross-period refund tracing, and state classification.
-- **Agent_Layer**: The AI reasoning engine (Claude claude-sonnet-4-5 or later) that processes residual unresolved cases after the Deterministic_Matcher.
+- **Agent_Layer**: The AI reasoning engine (Claude; default model `claude-sonnet-5-5`, configurable via `RECONLOOP_MODEL`) that processes residual unresolved cases after the Deterministic_Matcher.
 - **Evaluation_Harness**: The component that compares ReconLoop's output against Ground_Truth and produces metrics.
 - **Dashboard**: The Streamlit application that displays reconciliation results and metrics.
 - **UTR**: Unique Transaction Reference — a string identifier linking a settlement batch to a bank credit row.
@@ -24,8 +24,11 @@ ReconLoop is a settlement reconciliation agent built for the Razorpay AI Buildat
 - **paise**: The base monetary unit used throughout; 100 paise = ₹1.
 - **MDR**: Merchant Discount Rate — the fee charged per transaction (~2%).
 - **GST**: Goods and Services Tax — 18% applied to the MDR fee.
-- **Rounding_Drift**: ±₹1–2 discrepancies in fee/tax calculation present in synthetic data.
-- **Cross_Period_Refund**: A refund initiated in period N whose bank deduction lands in period N+1 or N+2's settlement.
+- **Rounding_Drift**: ±1–2 **paise** discrepancies between a batch's net settlement and its bank credit, present in synthetic data.
+- **Cross_Period_Refund**: A refund initiated in period N whose bank deduction lands in period N+1 or N+2 as a separate bank adjustment row with a negative `credit_amount`.
+- **Settlement period**: A calendar week starting on Monday.
+- **Settled payment rows**: Rows with `type = payment` and `on_hold = false`; only these contribute to a batch's bank credit.
+- **as_of date**: The reconciliation date used for the pending rule; defaults to the bank statement's last `value_date`.
 - **Match_Rate**: The percentage of total transactions resolved with the correct classification.
 - **Confidence**: A float in [0.0, 1.0] produced by the Agent_Layer representing certainty of the proposed resolution.
 
@@ -43,10 +46,10 @@ ReconLoop is a settlement reconciliation agent built for the Razorpay AI Buildat
 
 1. THE Data_Generator SHALL generate all synthetic data using a fixed, configurable random seed so that repeated executions produce output files with byte-identical content — identical field values, row count, and row order — across all platforms.
 2. THE Data_Generator SHALL produce a `settlement_report.csv` containing between 150 and 300 transaction rows with fields: `entity_id`, `type`, `order_id`, `order_receipt`, `method`, `amount`, `fee`, `tax`, `credit_type`, `settlement_id`, `settlement_utr`, `on_hold`, `settled`, `dispute_id`, `created_at`, `settled_at`, `description`.
-3. THE Data_Generator SHALL produce a `bank_statement.csv` containing credit rows with fields: `value_date`, `narration`, `utr`, `credit_amount`, where `credit_amount` equals the sum of all transaction `amount` values in that `settlement_id` batch minus the sum of (`fee` + `tax`) for all transactions in that batch, minus the sum of `amount` values of any refund transactions in that same `settlement_id` batch.
+3. THE Data_Generator SHALL produce a `bank_statement.csv` containing credit rows with fields: `value_date`, `narration`, `utr`, `credit_amount`, where a batch's settlement credit equals Σ(`amount` − `fee` − `tax`) over the batch's settled payment rows (on-hold rows are not paid out). Each cross-period refund is deducted by its own bank row whose `credit_amount` is the negative refund amount, dated in period N+1 or N+2.
 4. THE Data_Generator SHALL produce a `ground_truth.json` assigning each `entity_id` a correct resolution (`matched`, `pending`, `disputed`, `data_insufficient`, or `unexplained`) and, for `matched` rows, the corresponding bank `utr`. A batch SHALL be assigned `data_insufficient` when `settlement_utr` is null for every row in that batch. A batch SHALL be assigned `unexplained` when all other resolution rules — exact match, tolerance match, cross-period refund, pending settlement window, disputed status, and data_insufficient — have been evaluated and none applies.
-5. THE Data_Generator SHALL embed all four required messiness categories in the synthetic data: Rounding_Drift (±₹1–2 on at least 3 rows), settlement lag by method (UPI T+1, card T+2), Cross_Period_Refunds (at least 2 rows), and disputed transactions (3–5% of rows with `dispute_id` set and `on_hold = true`).
-6. THE Data_Generator SHALL include at least one row with `settlement_utr` absent or null, at least one row with a truncated UTR (a UTR string that is a proper prefix of an original UTR and is at least 8 characters shorter than that original UTR) that collides with another batch's UTR, and exactly one genuinely unexplained variance row whose `settlement_utr` is non-null, which does not match any Bank_Statement row under any rule including cross-period search, is not within the settlement window for its method, and has no `dispute_id` set.
+5. THE Data_Generator SHALL embed all four required messiness categories in the synthetic data: Rounding_Drift (±1–2 paise on the bank credit of at least 3 batches), settlement lag by method (UPI T+1, card T+2), Cross_Period_Refunds (at least 2 rows), and disputed transactions (3–5% of rows with `dispute_id` set and `on_hold = true`).
+6. THE Data_Generator SHALL include at least one row with `settlement_utr` absent or null, at least one row with a truncated UTR (a UTR string that is a proper prefix of an original UTR and is at least 8 characters shorter than that original UTR) that collides with another batch's UTR, at least one not-yet-settled row created on the statement's last value date (ground truth `pending`), exactly one single-row batch whose bank credit is short by exactly its GST amount (resolvable only by the Agent_Layer, ground truth `matched`), and exactly one genuinely unexplained variance row whose `settlement_utr` is non-null, which does not match any Bank_Statement row under any rule including cross-period search, is not within the settlement window for its method, and has no `dispute_id` set.
 7. WHEN the Data_Generator is invoked with `--seed <N>`, THE Data_Generator SHALL accept the seed as a command-line argument overriding the default, where N must be an integer in the range 0 to 2³²−1 (unsigned 32-bit integer) inclusive.
 
 ---
@@ -57,7 +60,7 @@ ReconLoop is a settlement reconciliation agent built for the Razorpay AI Buildat
 
 #### Acceptance Criteria
 
-1. WHEN the Deterministic_Matcher processes a settlement batch, THE Deterministic_Matcher SHALL group Settlement_Report rows by `settlement_id`, sum `amount − fee − tax` for each group, and look up a Bank_Statement row where `utr` equals the batch's `settlement_utr`; WHEN no Bank_Statement row has a `utr` equal to the batch's `settlement_utr`, THE Deterministic_Matcher SHALL leave that batch unresolved without recording a match.
+1. WHEN the Deterministic_Matcher processes a settlement batch, THE Deterministic_Matcher SHALL group Settlement_Report rows by `settlement_id`, sum `amount − fee − tax` over each group's settled payment rows, and look up a Bank_Statement row where `utr` equals the batch's `settlement_utr`; WHEN no Bank_Statement row has a `utr` equal to the batch's `settlement_utr`, THE Deterministic_Matcher SHALL leave that batch unresolved without recording a match.
 2. WHEN a settlement batch's net total equals a Bank_Statement `credit_amount` exactly, THE Deterministic_Matcher SHALL classify all rows in that batch as `matched` and record the matching bank `utr`.
 3. WHEN a settlement batch's net total differs from the matched Bank_Statement `credit_amount` by an absolute value of 1 or 2 paise (Rounding_Drift), THE Deterministic_Matcher SHALL classify all rows in that batch as `matched` with category `ROUNDING` and record the matching bank `utr`.
 4. THE Deterministic_Matcher SHALL execute the exact match pass before the tolerance match pass, and SHALL NOT apply tolerance matching to any batch already resolved by exact matching.
@@ -72,7 +75,7 @@ ReconLoop is a settlement reconciliation agent built for the Razorpay AI Buildat
 
 #### Acceptance Criteria
 
-1. WHEN a settlement batch remains unresolved after the exact and tolerance passes, THE Refund_Tracer SHALL search period N+1 first, then period N+2, for Bank_Statement rows whose deduction amount equals the outstanding refund amount for that batch.
+1. WHEN a settlement batch remains unresolved after the exact and tolerance passes, THE Refund_Tracer SHALL search period N+1 first, then period N+2, for Bank_Statement rows whose `credit_amount` equals the negative of a refund row's `amount` (a deduction). Refund rows and on-hold rows of batches already matched by the exact or tolerance pass are also traced.
 2. WHEN the Refund_Tracer finds one or more matching adjacent-period bank rows across N+1 and N+2, THE Refund_Tracer SHALL select the match from the earliest period (N+1 before N+2) and, within the same period, the first occurrence by `value_date`; THE Refund_Tracer SHALL then classify the originating refund row as `matched` with category `CROSS_PERIOD_REFUND` and record the selected bank `utr`.
 3. IF the Refund_Tracer finds no matching adjacent-period bank row for a refund row, THEN THE Refund_Tracer SHALL leave the row unresolved for downstream classification.
 4. THE Refund_Tracer SHALL NOT modify the resolution of any row already classified by the exact or tolerance pass.
@@ -86,9 +89,9 @@ ReconLoop is a settlement reconciliation agent built for the Razorpay AI Buildat
 
 #### Acceptance Criteria
 
-1. WHEN a transaction row remains unresolved after the exact, tolerance, and cross-period refund passes, and `settled_at` is within the expected settlement window for its `method` — where T+0 is anchored to `created_at`, UPI window is T+1, card window is T+2, and the window deadline is extended by one business day for each weekend day or system-configured public holiday that falls within the expected window — THE State_Classifier SHALL classify the row as `pending` with category `PENDING_SETTLEMENT`.
+1. WHEN a transaction row remains unresolved after the exact, tolerance, and cross-period refund passes, and `settled_at` is null and the as_of date is within the expected settlement window for its `method` — where T+0 is anchored to `created_at`, UPI window is T+1, card window is T+2, and the window deadline is extended by one business day for each weekend day or system-configured public holiday that falls within the expected window — THE State_Classifier SHALL classify the row as `pending` with category `PENDING_SETTLEMENT`.
 2. WHEN a transaction row remains unresolved and `dispute_id` is non-null and the dispute status is not `CLOSED` or `RESOLVED`, THE State_Classifier SHALL classify the row as `exception` with category `DISPUTED`.
-3. WHEN a transaction row remains unresolved and no row in `settlement_report.csv` sharing the same `settlement_id` has a non-null `settlement_utr` value, THE State_Classifier SHALL classify the row as `exception` with category `DATA_INSUFFICIENT`.
+3. WHEN a transaction row remains unresolved and no row in `settlement_report.csv` sharing the same `settlement_id` has a non-null `settlement_utr` value, THE State_Classifier SHALL classify the row as `exception` with category `DATA_INSUFFICIENT`. The same applies when the row's `settlement_utr` is not a Bank_Statement UTR but is a proper prefix of one or more Bank_Statement UTRs (truncated UTR).
 4. THE State_Classifier SHALL apply triage rules in the fixed order (pending → disputed → data_insufficient) and SHALL stop at the first matching rule, applying no further rules to that row.
 5. THE `rationale` field for every classified row SHALL be a human-readable string identifying the rule name and the triggering field values (e.g., `"PENDING_SETTLEMENT: settled_at=null, method=upi, window_deadline=2024-01-03"`).
 6. IF a transaction row passes all triage checks without matching any rule, THEN THE State_Classifier SHALL leave the row unresolved and pass it to the Agent_Layer without assigning any category.
@@ -103,12 +106,12 @@ ReconLoop is a settlement reconciliation agent built for the Razorpay AI Buildat
 #### Acceptance Criteria
 
 1. THE Agent_Layer SHALL receive only transaction rows that remain unresolved after the Deterministic_Matcher and State_Classifier have completed all passes.
-2. WHEN the Agent_Layer receives an unresolved case, THE Agent_Layer SHALL invoke the Anthropic Claude API (model `claude-sonnet-4-5` or later) to reason about that case.
+2. WHEN the Agent_Layer receives an unresolved case, THE Agent_Layer SHALL invoke the Anthropic Claude API (default `claude-sonnet-5-5`, overridable with `RECONLOOP_MODEL`; server-side refusal fallback enabled) to reason about that case.
 3. THE Agent_Layer SHALL provide the agent, for each case, the full transaction row, candidate Bank_Statement rows within ±3 calendar days of the transaction's `created_at` and with `credit_amount` within ±2% of the transaction's net amount, order metadata, and dispute status.
 4. THE Agent_Layer SHALL expose three callable tools to the agent: `lookup_order(order_id)` returning order metadata, `lookup_dispute(dispute_id)` returning dispute status and timeline, and `compute_variance(candidate_pair)` returning the numeric gap and its likely composition.
 5. WHEN the Agent_Layer receives a valid API response, THE Agent_Layer SHALL produce for each processed case a structured JSON record with fields: `entity_id`, `resolution` (`matched` or `exception`), `matched_bank_row` (UTR string or null), `confidence` (float 0.0–1.0), `category` (one of: `FEE_DEDUCTION`, `TAX_DEDUCTION`, `ROUNDING`, `PARTIAL_PAYMENT`, `CROSS_PERIOD_REFUND`, `PENDING_SETTLEMENT`, `DISPUTED`, `DATA_INSUFFICIENT`, `UNEXPLAINED`), `rationale` (one plain-language sentence).
 6. IF the confidence value in the Agent_Layer's proposed resolution is below 0.7, THEN THE Agent_Layer SHALL set `resolution` to `exception` and SHALL NOT set `resolution` to `matched`.
-7. THE Agent_Layer SHALL load the Anthropic API key from the environment variable `ANTHROPIC_API_KEY` via python-dotenv and SHALL NOT hardcode API credentials in any source file.
+7. THE Agent_Layer SHALL load the Anthropic API key from the environment variable `ANTHROPIC_API_KEY` via python-dotenv (or another credential source the SDK supports) and SHALL NOT hardcode API credentials in any source file. WHEN no credentials are configured, the pipeline SHALL skip the agent call and record each leftover row as `exception` / `UNEXPLAINED` with confidence 0.0.
 8. WHEN the Anthropic API call fails due to a network error, a timeout after 30 seconds, or a non-2xx HTTP response, THE Agent_Layer SHALL classify the transaction as `exception` with `category` `UNEXPLAINED`, `rationale` `"Agent API unavailable"`, and `confidence` 0.0.
 9. THE Agent_Layer SHALL not invoke more than 10 tool calls per unresolved case; IF the tool-call budget is exhausted without a resolution, THEN THE Agent_Layer SHALL output `exception` with `category` `UNEXPLAINED` and `confidence` 0.0.
 
@@ -133,7 +136,7 @@ ReconLoop is a settlement reconciliation agent built for the Razorpay AI Buildat
 
 #### Acceptance Criteria
 
-1. THE Evaluation_Harness SHALL read `ground_truth.json` and `reconciliation_output.json` and compute: overall match rate (percentage of transactions with correct classification), precision and recall on `matched` transactions — where precision = TP / (TP + FP), TP = transactions classified `matched` by ReconLoop AND correct per ground truth, FP = transactions classified `matched` by ReconLoop BUT incorrect per ground truth, recall = TP / (TP + FN), and FN = transactions that should be `matched` per ground truth but classified otherwise by ReconLoop — and a per-category breakdown of correct vs. incorrect classifications.
+1. THE Evaluation_Harness SHALL map each output record's (`resolution`, `category`) onto the ground-truth vocabulary (`exception`+`DISPUTED` → `disputed`, `exception`+`DATA_INSUFFICIENT` → `data_insufficient`, other `exception` → `unexplained`), SHALL count a `matched` prediction as correct only when `matched_bank_row` equals the ground-truth `bank_utr`, and SHALL read `ground_truth.json` and `reconciliation_output.json` and compute: overall match rate (percentage of transactions with correct classification), precision and recall on `matched` transactions — where precision = TP / (TP + FP), TP = transactions classified `matched` by ReconLoop AND correct per ground truth, FP = transactions classified `matched` by ReconLoop BUT incorrect per ground truth, recall = TP / (TP + FN), and FN = transactions that should be `matched` per ground truth but classified otherwise by ReconLoop — and a per-category breakdown of correct vs. incorrect classifications.
 2. THE Evaluation_Harness SHALL produce `metrics.json` with top-level keys: `match_rate` (float), `precision` (float), `recall` (float), `per_category` (object keyed by category name with keys `correct` and `incorrect` counts), and `confusion_cases` (array of objects with `entity_id`, `predicted`, `actual`).
 3. THE Evaluation_Harness SHALL produce a human-readable summary to standard output listing the headline metrics and all confusion cases.
 4. WHEN the computed match rate equals 100%, THE Evaluation_Harness SHALL log a warning stating that a 100% match rate is unexpected and likely indicates a bug.

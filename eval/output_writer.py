@@ -76,7 +76,8 @@ def write_output(records: list[OutputRecord], path: Path) -> None:
        ``category="UNEXPLAINED"``.
     2. **Confidence assignment** — if ``resolved_by`` is one of the
        deterministic layers (``exact``, ``tolerance``, ``refund_tracer``,
-       ``state_classifier``), ``confidence`` is set to ``1.0``.  For
+       ``state_classifier``), ``confidence`` is set to ``1.0`` (except for
+       unresolved records, which keep ``0.0``).  For
        ``resolved_by="agent"`` the record's own confidence value is kept.
     3. **matched_bank_row invariant** — ``matched_bank_row`` must be non-null
        if and only if ``resolution=="matched"``.  If ``resolution != "matched"``
@@ -105,8 +106,9 @@ def write_output(records: list[OutputRecord], path: Path) -> None:
             rec_dict["matched_bank_row"] = None
             rec_dict["category"] = "UNEXPLAINED"
 
-        # 2. Confidence assignment for deterministic layers
-        if resolved_by in _DETERMINISTIC_LAYERS:
+        # 2. Confidence assignment for deterministic layers (never overrides
+        #    the unresolved fallback's 0.0)
+        if resolved_by in _DETERMINISTIC_LAYERS and resolution != "unresolved":
             rec_dict["confidence"] = 1.0
         # For "agent", keep the record's own confidence value (already in rec_dict).
 

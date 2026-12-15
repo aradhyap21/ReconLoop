@@ -105,7 +105,7 @@ def SettlementRowStrategy(draw: st.DrawFn) -> SettlementRow:
     tax = draw(st.integers(min_value=0, max_value=max(0, fee // 2)))
     return SettlementRow(
         entity_id=draw(_safe_text),
-        type=draw(st.sampled_from(["payment", "refund"])),
+        type="payment",  # settled payments only; exclusions tested separately
         order_id=draw(_safe_text),
         order_receipt=draw(_safe_text),
         method=draw(st.sampled_from(["upi", "card", "netbanking"])),
@@ -115,7 +115,7 @@ def SettlementRowStrategy(draw: st.DrawFn) -> SettlementRow:
         credit_type=draw(_safe_text),
         settlement_id=draw(_safe_text),
         settlement_utr=draw(st.one_of(st.none(), _safe_text)),
-        on_hold=draw(st.booleans()),
+        on_hold=False,
         settled=draw(st.booleans()),
         dispute_id=draw(st.one_of(st.none(), _safe_text)),
         created_at=_CREATED_AT,
@@ -622,3 +622,30 @@ class TestRunTolerancePassEdgeCases:
 
         assert len(resolved) == 1
         assert resolved[0].pass_name == "tolerance"
+
+
+class TestToleranceSettledPaymentExclusion:
+    """The tolerance pass nets only settled payment rows."""
+
+    def test_refund_row_excluded_from_net(self) -> None:
+        pay = _make_settlement_row(entity_id="pay_1", settlement_id="s1")
+        refund = _make_settlement_row(
+            entity_id="rfnd_1", amount=9_000, fee=0, tax=0, settlement_id="s1", type_="refund"
+        )
+        bank = _make_bank_row(credit_amount=_net([pay]) + 2)
+        index, _ = build_bank_index([bank])
+
+        resolved, residual = run_tolerance_pass(["s1"], {"s1": [pay, refund]}, index)
+
+        assert residual == []
+        assert resolved[0].rows == ["pay_1"]
+        assert resolved[0].category == "ROUNDING"
+
+    def test_batch_without_settled_payments_stays_residual(self) -> None:
+        refund = _make_settlement_row(entity_id="rfnd_1", amount=1, fee=0, tax=0,
+                                      settlement_id="s1", type_="refund")
+        index, _ = build_bank_index([_make_bank_row(credit_amount=2)])
+
+        resolved, residual = run_tolerance_pass(["s1"], {"s1": [refund]}, index)
+
+        assert resolved == [] and residual == ["s1"]

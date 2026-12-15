@@ -19,21 +19,17 @@ from __future__ import annotations
 import json
 import logging
 import os
-from dataclasses import dataclass
-from datetime import timedelta
-from typing import Any, Literal
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Literal, cast
 
 import anthropic
-import httpx
-
-# The Anthropic SDK v1.x uses httpx2 internally for transport; import it if available
-# so we can catch its timeout exception too.
-try:
-    import httpx2 as _httpx2
-    _HTTPX2_TIMEOUT: type[BaseException] = _httpx2.TimeoutException
-except ImportError:
-    _HTTPX2_TIMEOUT = httpx.TimeoutException  # fallback when httpx2 is absent
-
+from anthropic.types.beta import (
+    BetaMessageParam,
+    BetaOutputConfigParam,
+    BetaToolParam,
+    BetaToolResultBlockParam,
+)
 from dotenv import load_dotenv
 
 from agent.tools import TOOL_SCHEMAS, ToolRegistry
@@ -47,13 +43,69 @@ load_dotenv()
 
 logger = logging.getLogger(__name__)
 
-_MODEL: str = "claude-sonnet-4-5"
+DEFAULT_MODEL: str = "claude-sonnet-5-5"
+"""Model used when ``RECONLOOP_MODEL`` is not set."""
+
+DEFAULT_EFFORT: str = "medium"
+"""Effort used when ``RECONLOOP_EFFORT`` is not set."""
+
+TIMEOUT_SECONDS: float = 30.0
+"""Per-request timeout the client should be built with (Requirement 5.8)."""
+
 _MAX_TOOL_CALLS: int = 10
-_TIMEOUT_SECONDS: float = 30.0
+_MAX_TOKENS: int = 16_000
 _CONFIDENCE_THRESHOLD: float = 0.7
+_FALLBACK_BETA: str = "server-side-fallback-2026-07-01"
+
+_VALID_CATEGORIES: frozenset[str] = frozenset({
+    "FEE_DEDUCTION", "TAX_DEDUCTION", "ROUNDING", "PARTIAL_PAYMENT",
+    "CROSS_PERIOD_REFUND", "PENDING_SETTLEMENT", "DISPUTED",
+    "DATA_INSUFFICIENT", "UNEXPLAINED",
+})
+
+
+def agent_model() -> str:
+    """Return the Claude model id to use (``RECONLOOP_MODEL`` or the default)."""
+    return os.environ.get("RECONLOOP_MODEL", "").strip() or DEFAULT_MODEL
+
+
+def agent_effort() -> str:
+    """Return the effort level to use (``RECONLOOP_EFFORT`` or the default)."""
+    return os.environ.get("RECONLOOP_EFFORT", "").strip() or DEFAULT_EFFORT
+
+
+def make_client() -> anthropic.Anthropic:
+    """Build the Anthropic client used by the pipeline.
+
+    Credentials are resolved by the SDK from the environment
+    (``ANTHROPIC_API_KEY``, loaded from ``.env`` by python-dotenv, or another
+    supported credential source).  Requests time out after
+    :data:`TIMEOUT_SECONDS`.
+
+    Returns:
+        A configured :class:`anthropic.Anthropic` client.
+    """
+    return anthropic.Anthropic(timeout=TIMEOUT_SECONDS, max_retries=2)
 
 _DATE_WINDOW_DAYS: int = 3
 _AMOUNT_TOLERANCE_PCT: float = 0.02  # ±2 %
+
+
+def client_has_credentials(client: anthropic.Anthropic) -> bool:
+    """Return True if *client* resolved some credential (key, token or profile).
+
+    Without credentials the SDK raises at request time, so the pipeline checks
+    this first and skips the agent layer cleanly instead.
+
+    Args:
+        client: The client to inspect.
+
+    Returns:
+        Whether an API key, auth token or credential provider is configured.
+    """
+    return any(
+        getattr(client, attr, None) for attr in ("api_key", "auth_token", "credentials")
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -83,6 +135,28 @@ class AgentResolution:
     confidence: float
     category: str
     rationale: str
+
+
+@dataclass
+class AgentRunStats:
+    """Usage counters accumulated across one agent-layer run.
+
+    Attributes:
+        cases:          Number of cases sent to the agent.
+        api_calls:      Number of Messages API requests made.
+        tool_calls:     Number of tool calls dispatched.
+        input_tokens:   Total input tokens reported by the API.
+        output_tokens:  Total output tokens reported by the API.
+        fallbacks:      Cases that ended in the UNEXPLAINED fallback.
+    """
+
+    cases: int = 0
+    api_calls: int = 0
+    tool_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    fallbacks: int = 0
+    models: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -130,17 +204,21 @@ def _build_candidates(row: SettlementRow, bank_rows: list[BankRow]) -> list[Bank
     return candidates
 
 
-def _unexplained_fallback(entity_id: str) -> AgentResolution:
+def _unexplained_fallback(
+    entity_id: str, rationale: str = "Agent API unavailable"
+) -> AgentResolution:
     """Return a standard UNEXPLAINED fallback :class:`AgentResolution`.
 
-    Used when the API is unavailable or the tool budget is exhausted.
+    Used when the API is unavailable, the tool budget is exhausted, or the
+    model's answer cannot be used.
 
     Args:
         entity_id: The entity identifier to embed in the fallback record.
+        rationale: Why the fallback was used.
 
     Returns:
         An :class:`AgentResolution` with ``resolution="exception"``,
-        ``category="UNEXPLAINED"``, ``confidence=0.0``, and a fixed rationale.
+        ``category="UNEXPLAINED"`` and ``confidence=0.0``.
     """
     return AgentResolution(
         entity_id=entity_id,
@@ -148,7 +226,7 @@ def _unexplained_fallback(entity_id: str) -> AgentResolution:
         matched_bank_row=None,
         confidence=0.0,
         category="UNEXPLAINED",
-        rationale="Agent API unavailable",
+        rationale=rationale,
     )
 
 
@@ -177,7 +255,7 @@ def _parse_agent_response(entity_id: str, text: str) -> AgentResolution:
             "agent: no JSON found in response for entity_id=%s; using UNEXPLAINED fallback",
             entity_id,
         )
-        return _unexplained_fallback(entity_id)
+        return _unexplained_fallback(entity_id, "Agent response contained no JSON resolution")
 
     try:
         data: dict[str, Any] = json.loads(text[start:end])
@@ -187,7 +265,7 @@ def _parse_agent_response(entity_id: str, text: str) -> AgentResolution:
             entity_id,
             exc,
         )
-        return _unexplained_fallback(entity_id)
+        return _unexplained_fallback(entity_id, "Agent response JSON could not be parsed")
 
     # Extract fields with safe defaults
     resolution_raw: str = str(data.get("resolution", "exception"))
@@ -204,8 +282,14 @@ def _parse_agent_response(entity_id: str, text: str) -> AgentResolution:
     except (ValueError, TypeError):
         confidence = 0.0
 
-    category: str = str(data.get("category", "UNEXPLAINED"))
+    category: str = str(data.get("category", "UNEXPLAINED")).upper()
+    if category not in _VALID_CATEGORIES:
+        category = "UNEXPLAINED"
     rationale: str = str(data.get("rationale", "No rationale provided"))
+
+    # A match must name the bank row it matched
+    if resolution == "matched" and matched_bank_row is None:
+        resolution = "exception"
 
     # Enforce confidence threshold (Requirement 5.6)
     if confidence < _CONFIDENCE_THRESHOLD:
@@ -231,14 +315,24 @@ def _build_system_prompt() -> str:
         "You are a settlement reconciliation expert for a payment processing company. "
         "Your task is to analyse an unresolved payment transaction and determine why "
         "it did not match any bank statement entry through the deterministic rules. "
-        "\n\n"
+        "Amounts are integers in paise (100 paise = 1 rupee). net = amount - fee - tax, "
+        "where fee is the ~2% MDR and tax is 18% GST on the fee.\n\n"
+        "Guidance:\n"
+        "- Mark a case \"matched\" only when a specific candidate bank row's credit is "
+        "explained exactly by an identifiable deduction (e.g. the gap equals the fee "
+        "or the tax); give that row's UTR as matched_bank_row.\n"
+        "- Use compute_variance to measure the gap between the transaction and a "
+        "candidate before deciding.\n"
+        "- If no candidate is explained, answer \"exception\" with category "
+        "UNEXPLAINED. Never guess a match.\n"
+        "\n"
         "You have access to three tools:\n"
         "- lookup_order(order_id): retrieves order metadata\n"
         "- lookup_dispute(dispute_id): retrieves dispute status and timeline\n"
         "- compute_variance(candidate_pair): computes the numeric gap between a "
         "settlement row and a bank row\n"
         "\n"
-        "After investigating, respond with a JSON object containing exactly these fields:\n"
+        "After investigating, reply with only a JSON object containing exactly these fields:\n"
         '{"resolution": "matched" or "exception", '
         '"matched_bank_row": "<UTR string or null>", '
         '"confidence": <float 0.0–1.0>, '
@@ -315,11 +409,37 @@ def _dispatch_tool_call(
         return json.dumps({"error": str(exc)})
 
 
+def _serialise_content(content: list[Any]) -> list[Any]:
+    """Convert response content blocks to plain JSON-able dicts for traces."""
+    out: list[Any] = []
+    for block in content:
+        to_dict = getattr(block, "to_dict", None)
+        if callable(to_dict):
+            try:
+                out.append(to_dict())
+                continue
+            except (TypeError, ValueError):
+                pass
+        out.append(repr(block))
+    return out
+
+
+def _write_trace(trace_dir: Path | None, entity_id: str, trace: dict[str, Any]) -> None:
+    """Write one case's trace to ``<trace_dir>/<entity_id>.json`` (if enabled)."""
+    if trace_dir is None:
+        return
+    trace_dir.mkdir(parents=True, exist_ok=True)
+    with (trace_dir / f"{entity_id}.json").open("w", encoding="utf-8") as fh:
+        json.dump(trace, fh, indent=2, default=str)
+
+
 def _process_single_case(
     row: SettlementRow,
     bank_rows: list[BankRow],
     anthropic_client: anthropic.Anthropic,
     tool_registry: ToolRegistry,
+    stats: AgentRunStats | None = None,
+    trace_dir: Path | None = None,
 ) -> AgentResolution:
     """Run the agentic loop for a single unresolved transaction.
 
@@ -332,69 +452,92 @@ def _process_single_case(
         bank_rows:        Full list of bank rows (used to build candidates).
         anthropic_client: Injected Anthropic client instance.
         tool_registry:    Mapping of tool names to callable functions.
+        stats:            Optional usage counters, updated in place.
+        trace_dir:        Optional directory for a per-case JSON trace.
 
     Returns:
         An :class:`AgentResolution` for *row*.
     """
+    stats = stats if stats is not None else AgentRunStats()
+    stats.cases += 1
+    model = agent_model()
     candidates = _build_candidates(row, bank_rows)
     system_prompt = _build_system_prompt()
     user_message = _build_user_message(row, candidates)
 
-    messages: list[dict[str, Any]] = [{"role": "user", "content": user_message}]
+    messages: list[BetaMessageParam] = [{"role": "user", "content": user_message}]
+    trace: dict[str, Any] = {
+        "entity_id": row.entity_id,
+        "model": model,
+        "candidates": [asdict(b) for b in candidates],
+        "turns": [],
+    }
     tool_calls_used = 0
 
-    try:
-        while tool_calls_used <= _MAX_TOOL_CALLS:
-            # Check budget *before* making the call
-            if tool_calls_used >= _MAX_TOOL_CALLS:
-                logger.warning(
-                    "agent: tool budget exhausted for entity_id=%s", row.entity_id
-                )
-                return _unexplained_fallback(row.entity_id)
+    def finish(resolution: AgentResolution) -> AgentResolution:
+        if resolution.category == "UNEXPLAINED" and resolution.confidence == 0.0:
+            stats.fallbacks += 1
+        trace["resolution"] = asdict(resolution)
+        _write_trace(trace_dir, row.entity_id, trace)
+        return resolution
 
-            response = anthropic_client.messages.create(
-                model=_MODEL,
-                max_tokens=1024,
+    try:
+        while True:
+            if tool_calls_used >= _MAX_TOOL_CALLS:
+                logger.warning("agent: tool budget exhausted for entity_id=%s", row.entity_id)
+                return finish(_unexplained_fallback(
+                    row.entity_id, "Agent tool-call budget exhausted"
+                ))
+            response = anthropic_client.beta.messages.create(
+                model=model,
+                max_tokens=_MAX_TOKENS,
                 system=system_prompt,
                 messages=messages,
-                tools=TOOL_SCHEMAS,  # type: ignore[arg-type]
+                tools=cast(list[BetaToolParam], TOOL_SCHEMAS),
+                output_config=cast(BetaOutputConfigParam, {"effort": agent_effort()}),
+                betas=[_FALLBACK_BETA],
+                fallbacks="default",
             )
+            stats.api_calls += 1
+            usage = getattr(response, "usage", None)
+            stats.input_tokens += int(getattr(usage, "input_tokens", 0) or 0)
+            stats.output_tokens += int(getattr(usage, "output_tokens", 0) or 0)
+            served_by = getattr(response, "model", None)
+            if isinstance(served_by, str) and served_by not in stats.models:
+                stats.models.append(served_by)
+            trace["turns"].append({"assistant": _serialise_content(list(response.content))})
 
-            # Collect tool use blocks and the final text block (if any)
-            tool_use_blocks = [
-                block for block in response.content if block.type == "tool_use"
-            ]
-            text_blocks = [
-                block for block in response.content if block.type == "text"
-            ]
+            if getattr(response, "stop_reason", None) == "refusal":
+                logger.warning("agent: model declined entity_id=%s", row.entity_id)
+                return finish(_unexplained_fallback(row.entity_id, "Agent declined to answer"))
+
+            tool_use_blocks = [b for b in response.content if b.type == "tool_use"]
+            text_blocks = [b for b in response.content if b.type == "text"]
 
             if not tool_use_blocks:
-                # Model issued a final text response
                 if text_blocks:
                     final_text = " ".join(b.text for b in text_blocks)
-                    return _parse_agent_response(row.entity_id, final_text)
-                # No text either — treat as UNEXPLAINED
-                logger.warning(
-                    "agent: empty response for entity_id=%s", row.entity_id
-                )
-                return _unexplained_fallback(row.entity_id)
+                    return finish(_parse_agent_response(row.entity_id, final_text))
+                logger.warning("agent: empty response for entity_id=%s", row.entity_id)
+                return finish(_unexplained_fallback(row.entity_id, "Agent returned no answer"))
 
-            # Process tool calls
-            # Append the full assistant message to the conversation
+            # Keep the full assistant turn (including thinking blocks) in history
             messages.append({"role": "assistant", "content": response.content})
 
-            tool_results: list[dict[str, Any]] = []
+            tool_results: list[BetaToolResultBlockParam] = []
             for tool_block in tool_use_blocks:
                 tool_calls_used += 1
                 if tool_calls_used > _MAX_TOOL_CALLS:
                     logger.warning(
                         "agent: tool budget exhausted for entity_id=%s", row.entity_id
                     )
-                    return _unexplained_fallback(row.entity_id)
-
+                    return finish(_unexplained_fallback(
+                        row.entity_id, "Agent tool-call budget exhausted"
+                    ))
+                stats.tool_calls += 1
                 tool_result_content = _dispatch_tool_call(
                     tool_block.name,
-                    tool_block.input,  # type: ignore[arg-type]
+                    dict(tool_block.input),
                     tool_registry,
                 )
                 tool_results.append(
@@ -404,29 +547,14 @@ def _process_single_case(
                         "content": tool_result_content,
                     }
                 )
-
+            trace["turns"].append({"tool_results": tool_results})
             messages.append({"role": "user", "content": tool_results})
 
     except anthropic.APIError as exc:
-        logger.warning(
-            "agent: API error for entity_id=%s: %s", row.entity_id, exc
-        )
-        return _unexplained_fallback(row.entity_id)
-    except (httpx.TimeoutException, _HTTPX2_TIMEOUT) as exc:  # type: ignore[misc]
-        logger.warning(
-            "agent: timeout for entity_id=%s: %s", row.entity_id, exc
-        )
-        return _unexplained_fallback(row.entity_id)
-    except Exception as exc:  # noqa: BLE001  # broad catch for unexpected transport errors
-        # Guard against third-party transport exceptions (e.g. httpx2.TimeoutException
-        # from anthropic SDK internals) that are not subclasses of the above.
-        logger.warning(
-            "agent: unexpected error for entity_id=%s: %s", row.entity_id, exc
-        )
-        return _unexplained_fallback(row.entity_id)
-
-    # Should not be reachable but guards against loop exit without a return
-    return _unexplained_fallback(row.entity_id)
+        # Covers APIConnectionError, APITimeoutError and every APIStatusError
+        logger.warning("agent: API error for entity_id=%s: %s", row.entity_id, exc)
+        trace["error"] = f"{type(exc).__name__}: {exc}"
+        return finish(_unexplained_fallback(row.entity_id))
 
 
 # ---------------------------------------------------------------------------
@@ -439,41 +567,47 @@ def run_agent_layer(
     bank_rows: list[BankRow],
     anthropic_client: anthropic.Anthropic,
     tool_registry: ToolRegistry,
+    stats: AgentRunStats | None = None,
+    trace_dir: Path | None = None,
 ) -> list[AgentResolution]:
-    """Process unresolved transactions through the Claude AI reasoning loop.
+    """Process unresolved transactions through the Claude reasoning loop.
 
     For each :class:`~data.loader.SettlementRow` in *unresolved*, the function:
 
     1. Builds candidate bank rows using the ±3-day / ±2% amount window.
     2. Composes a system prompt and user message containing full row context.
-    3. Runs an agentic loop with Claude (``claude-sonnet-4-5``), dispatching tool
-       calls through *tool_registry*, up to a maximum of 10 tool calls per case.
+    3. Runs an agentic loop with Claude (model from ``RECONLOOP_MODEL``,
+       default :data:`DEFAULT_MODEL`), dispatching tool calls through
+       *tool_registry*, up to a maximum of 10 tool calls per case.
     4. Parses the model's final text response into an :class:`AgentResolution`.
     5. Enforces ``confidence < 0.7 → resolution = "exception"``.
-    6. Returns an UNEXPLAINED fallback on API errors, timeouts, or budget exhaustion.
+    6. Returns an UNEXPLAINED fallback on API errors, timeouts, refusals or
+       budget exhaustion.
 
-    The Anthropic client is injected so that tests can supply a mock without
-    patching module-level imports.  The HTTP client inside ``anthropic_client``
-    should be configured with ``httpx.Timeout(30.0)`` at construction time.
+    The Anthropic client is injected so that tests can supply a mock; build it
+    with :func:`make_client` so requests time out after 30 seconds.
 
     Args:
-        unresolved:        List of settlement rows that remain unresolved after all
-                           deterministic passes and the state classifier.
-        bank_rows:         Complete list of bank statement rows used for candidate
-                           filtering.
+        unresolved:        Rows still unresolved after all deterministic passes
+                           and the state classifier.
+        bank_rows:         Complete list of bank statement rows used for
+                           candidate filtering.
         anthropic_client:  An initialised :class:`anthropic.Anthropic` client.
-        tool_registry:     Mapping of tool names to callable functions (see
+        tool_registry:     Mapping of tool names to callables (see
                            :data:`~agent.tools.TOOL_REGISTRY`).
+        stats:             Optional usage counters, updated in place.
+        trace_dir:         Optional directory where one JSON trace per case is
+                           written (``<entity_id>.json``).
 
     Returns:
-        A list of :class:`AgentResolution` objects, one per element of *unresolved*,
-        in the same order.
+        One :class:`AgentResolution` per element of *unresolved*, in order.
     """
     resolutions: list[AgentResolution] = []
-
     for row in unresolved:
         logger.info("agent: processing entity_id=%s", row.entity_id)
-        resolution = _process_single_case(row, bank_rows, anthropic_client, tool_registry)
-        resolutions.append(resolution)
-
+        resolutions.append(
+            _process_single_case(
+                row, bank_rows, anthropic_client, tool_registry, stats, trace_dir
+            )
+        )
     return resolutions

@@ -27,7 +27,7 @@ the matching phases.
 | Concern | Choice | Rationale |
 |---|---|---|
 | Language | Python 3.11+ | Strong data-handling ecosystem; required by Anthropic SDK |
-| AI model | `claude-sonnet-4-5` | High reasoning quality, function-calling support |
+| AI model | `claude-sonnet-5-5` (set via `RECONLOOP_MODEL`) | High reasoning quality, function-calling support |
 | Anthropic SDK | `anthropic` (PyPI) | Official client with tool-use and retry support |
 | Data I/O | `pandas` + `csv` stdlib | Pandas for aggregations; stdlib csv for controlled field parsing |
 | Dashboard | `streamlit` | Fast interactive prototype with minimal boilerplate |
@@ -275,7 +275,7 @@ def run_agent_layer(
 1. Build candidate bank rows: `value_date` within ±3 days of `created_at` AND
    `credit_amount` within ±2% of `row.amount − row.fee − row.tax`.
 2. Compose system prompt and user message with full row data + candidates.
-3. Call `anthropic_client.messages.create(model="claude-sonnet-4-5", tools=[...])` in an agentic
+3. Call `anthropic_client.beta.messages.create(model=agent_model(), tools=[...], fallbacks="default")` in an agentic
    loop (max 10 tool calls).
 4. Parse final text response into `AgentResolution`.
 5. If `confidence < 0.7` → force `resolution = "exception"`.
@@ -761,8 +761,8 @@ The pipeline distinguishes three classes of errors:
 - All matcher functions are pure (no I/O); exceptions propagate to `main.py`.
 
 **`agent/agent.py`:**
-- Wraps all `anthropic_client.messages.create` calls in `try/except (anthropic.APIError, httpx.TimeoutException)`.
-- 30-second timeout configured on the HTTP client via `httpx.Timeout(30.0)`.
+- Wraps all `anthropic_client.beta.messages.create` calls in `try/except anthropic.APIError` (SDK 2.x raises `APITimeoutError` / `APIConnectionError`, both subclasses).
+- 30-second timeout configured on the client via `anthropic.Anthropic(timeout=30.0)` (`agent.agent.make_client`).
 - Tool-call counter incremented per agentic loop iteration; budget check before each call.
 - On any caught exception or budget exhaustion: return `AgentResolution` with
   `resolution="exception"`, `category="UNEXPLAINED"`, `confidence=0.0`,

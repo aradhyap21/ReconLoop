@@ -4,15 +4,18 @@ After the deterministic exact/tolerance/refund passes, residual transaction
 rows that still have no resolution are triaged by this module.  Rules are
 applied in a fixed priority order — first match wins:
 
-1. **PENDING_SETTLEMENT** — ``settled_at`` is within the method-specific
-   settlement window (UPI T+1, card/netbanking/wallet T+2), extended by one
-   business day for each weekend day or public holiday that falls inside the
-   window.
+1. **PENDING_SETTLEMENT** — the row has not settled yet (``settled_at`` is
+   null) and the reconciliation date (``as_of``) is still inside the
+   method-specific settlement window (UPI T+1, card/netbanking/wallet T+2),
+   extended by one business day for each weekend day or public holiday that
+   falls inside the window.
 2. **DISPUTED** — ``dispute_id`` is non-null and the dispute is not in a
    terminal state (``CLOSED`` / ``RESOLVED``); signalled by
    ``on_hold=True``.
 3. **DATA_INSUFFICIENT** — no row in the same ``settlement_id`` batch has a
-   non-null ``settlement_utr``.
+   non-null ``settlement_utr``, **or** the batch's UTR is truncated: it is
+   absent from the bank statement but is a proper prefix of one or more bank
+   UTRs, so the credit cannot be attributed safely.
 4. **None matched** — the row is passed unchanged to the Agent Layer.
 """
 
@@ -22,6 +25,7 @@ import os
 import json
 import logging
 from dataclasses import dataclass
+from collections.abc import Collection
 from datetime import date, datetime, timedelta
 from typing import Literal
 
@@ -139,36 +143,35 @@ def _compute_window_deadline(
 def _check_pending_settlement(
     row: SettlementRow,
     holidays: set[date],
+    as_of: date | None = None,
 ) -> ClassifiedRow | None:
     """Check whether the row is within its method-specific settlement window.
 
     A row qualifies as PENDING_SETTLEMENT when ``settled_at`` is ``None``
-    (not yet settled) AND ``created_at.date()`` is recent enough that the
-    settlement window has not yet expired as of today.
-
-    Per the spec the row is passed to the triage check because it is
-    *unresolved* — meaning ``settled_at`` may or may not be ``None``.  The
-    key signal is whether the creation date is still within the window
-    relative to *today*.
+    (not yet settled) AND the reconciliation date *as_of* is on or before
+    the window deadline.  A row that already settled is never pending.
 
     Args:
         row:      The :class:`~data.loader.SettlementRow` to evaluate.
         holidays: Set of public holiday dates to consider.
+        as_of:    The reconciliation date (normally the bank statement's last
+                  value date).  Defaults to today when ``None``.
 
     Returns:
         A :class:`ClassifiedRow` with ``category="PENDING_SETTLEMENT"`` when
         the condition is met, or ``None`` otherwise.
     """
+    if row.settled_at is not None:
+        return None
     deadline: date = _compute_window_deadline(row.created_at, row.method, holidays)
-    today: date = date.today()
+    reference: date = as_of if as_of is not None else date.today()
 
-    # The row is pending if today is within the window
-    # (i.e. the deadline has not yet passed)
-    if today <= deadline:
+    # Pending while the reconciliation date is inside the window
+    if reference <= deadline:
         rationale = (
             f"PENDING_SETTLEMENT: settled_at={row.settled_at}, "
             f"method={row.method}, "
-            f"window_deadline={deadline}"
+            f"window_deadline={deadline}, as_of={reference}"
         )
         return ClassifiedRow(
             entity_id=row.entity_id,
@@ -210,6 +213,7 @@ def _check_disputed(row: SettlementRow) -> ClassifiedRow | None:
 def _check_data_insufficient(
     row: SettlementRow,
     batch_rows: list[SettlementRow],
+    bank_utrs: Collection[str] | None = None,
 ) -> ClassifiedRow | None:
     """Check whether no row in the batch has a non-null settlement_utr.
 
@@ -217,15 +221,33 @@ def _check_data_insufficient(
     ``settlement_id`` batch (including the row itself) has
     ``settlement_utr=None``.
 
+    It is also classified as DATA_INSUFFICIENT when *bank_utrs* is given and
+    the row's ``settlement_utr`` is truncated: not itself a bank UTR, but a
+    proper prefix of at least one bank UTR.
+
     Args:
         row:        The :class:`~data.loader.SettlementRow` to evaluate.
         batch_rows: All rows sharing the same ``settlement_id`` as *row*,
                     including *row* itself.
+        bank_utrs:  UTRs present in the bank statement (optional).
 
     Returns:
         A :class:`ClassifiedRow` with ``category="DATA_INSUFFICIENT"`` when
         the condition is met, or ``None`` otherwise.
     """
+    utr = row.settlement_utr
+    if bank_utrs is not None and utr is not None and utr not in bank_utrs:
+        matches = sorted(b for b in bank_utrs if b.startswith(utr) and b != utr)
+        if matches:
+            return ClassifiedRow(
+                entity_id=row.entity_id,
+                resolution="exception",
+                category="DATA_INSUFFICIENT",
+                rationale=(
+                    f"DATA_INSUFFICIENT: settlement_utr={utr} is truncated, "
+                    f"prefix_of_bank_utrs={matches}"
+                ),
+            )
     has_utr = any(r.settlement_utr is not None for r in batch_rows)
     if not has_utr:
         rationale = (
@@ -251,6 +273,8 @@ def run_state_classifier(
     rows_by_entity: dict[str, SettlementRow],
     batches: dict[str, list[SettlementRow]],
     holidays: set[date],
+    as_of: date | None = None,
+    bank_utrs: Collection[str] | None = None,
 ) -> tuple[list[ClassifiedRow], list[str]]:
     """Apply triage rules in fixed order: pending → disputed → data_insufficient.
 
@@ -264,11 +288,12 @@ def run_state_classifier(
 
     **Triage rules (in order):**
 
-    1. :func:`_check_pending_settlement` — ``today <= window_deadline``.
+    1. :func:`_check_pending_settlement` — not settled and
+       ``as_of <= window_deadline``.
     2. :func:`_check_disputed` — ``dispute_id is not None`` and
        ``on_hold=True``.
     3. :func:`_check_data_insufficient` — no row in the same batch has a
-       non-null ``settlement_utr``.
+       non-null ``settlement_utr``, or the UTR is a truncated bank UTR.
 
     Args:
         residual_entity_ids: ``entity_id`` strings for all rows that remain
@@ -280,6 +305,10 @@ def run_state_classifier(
         holidays:            Set of public holiday :class:`~datetime.date`
             objects.  Dates in this set extend the settlement window by one
             business day each.
+        as_of:               Reconciliation date used for the pending rule;
+            defaults to today.
+        bank_utrs:           UTRs present in the bank statement, used to detect
+            truncated report UTRs.  When ``None`` that check is skipped.
 
     Returns:
         A 2-tuple ``(classified, still_unresolved_entity_ids)`` where:
@@ -305,7 +334,7 @@ def run_state_classifier(
         batch_rows = batches.get(row.settlement_id, [row])
 
         # Rule 1: PENDING_SETTLEMENT
-        result = _check_pending_settlement(row, holidays)
+        result = _check_pending_settlement(row, holidays, as_of)
         if result is not None:
             classified.append(result)
             logger.debug(
@@ -323,7 +352,7 @@ def run_state_classifier(
             continue
 
         # Rule 3: DATA_INSUFFICIENT
-        result = _check_data_insufficient(row, batch_rows)
+        result = _check_data_insufficient(row, batch_rows, bank_utrs)
         if result is not None:
             classified.append(result)
             logger.debug("entity_id %r → DATA_INSUFFICIENT", entity_id)
