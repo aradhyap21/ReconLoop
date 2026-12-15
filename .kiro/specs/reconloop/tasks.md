@@ -511,6 +511,14 @@ and/or design properties it satisfies.
   - Unit + property tests in `tests/matcher/test_deduction.py`.
   - _Requirements: 2.7_
 
+- [x] 20. Harder synthetic cases for the agent
+  - Generator: UTR-typo, UTR-in-narration and short-credit (decoy) batches; `case` tag on every
+    ground-truth entry.
+  - Agent: batch totals and narration in the prompt, candidates by row or batch net,
+    `REFERENCE_MISMATCH` category, matches only with an explaining category.
+  - Harness: `per_case` breakdown in `metrics.json` and the printed summary.
+  - _Requirements: 1.4, 1.6, 5.3, 5.5, 5.6, 7.2_
+
 ---
 
 ## Notes

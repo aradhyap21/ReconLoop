@@ -44,9 +44,12 @@ from reconloop.matcher.tolerance import run_tolerance_pass
 
 logger = logging.getLogger("reconloop")
 
-AgentRunner = Callable[[list[SettlementRow], list[BankRow], AgentRunStats, Path | None],
-                       list[AgentResolution]]
-"""Signature of the agent stage, injectable for tests."""
+AgentRunner = Callable[
+    [list[SettlementRow], list[BankRow], AgentRunStats, Path | None,
+     dict[str, list[SettlementRow]]],
+    list[AgentResolution],
+]
+"""Signature of the agent stage (rows, bank rows, stats, trace dir, batches); injectable for tests."""
 
 
 # ---------------------------------------------------------------------------
@@ -120,11 +123,12 @@ def _default_agent_runner(
     bank_rows: list[BankRow],
     stats: AgentRunStats,
     trace_dir: Path | None,
+    batches: dict[str, list[SettlementRow]],
 ) -> list[AgentResolution]:
     client = make_client()
     if not client_has_credentials(client):
         raise _NoCredentials()
-    return run_agent_layer(rows, bank_rows, client, TOOL_REGISTRY, stats, trace_dir)
+    return run_agent_layer(rows, bank_rows, client, TOOL_REGISTRY, stats, trace_dir, batches)
 
 
 class _NoCredentials(Exception):
@@ -285,7 +289,7 @@ def run_pipeline(
         runner = agent_runner or _default_agent_runner
         trace_dir = output_dir / "agent_traces" if write_traces else None
         try:
-            agent_results = runner(unresolved_rows, bank_rows, stats, trace_dir)
+            agent_results = runner(unresolved_rows, bank_rows, stats, trace_dir, batches)
             agent_status = "ran"
         except _NoCredentials:
             logger.warning("no Anthropic credentials configured; skipping the agent layer")

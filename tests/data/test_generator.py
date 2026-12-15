@@ -185,15 +185,23 @@ class TestProperty2GeneratorStructuralInvariants:
                 f"found {len(null_utr_rows)}."
             )
 
-            # 6. Exactly 1 "unexplained" entry in ground_truth.json
-            unexplained_entries = [
-                eid for eid, entry in gt.items()
-                if entry["resolution"] == "unexplained"
-            ]
-            assert len(unexplained_entries) == 1, (
-                f"seed={seed}: expected exactly 1 'unexplained' entry in ground_truth.json, "
-                f"found {len(unexplained_entries)}: {unexplained_entries}"
-            )
+            # 6. Exactly 1 genuinely unexplained row (no bank match at all);
+            #    the short-credit decoy rows are also "unexplained" but tagged
+            #    separately.
+            cases = [entry["case"] for entry in gt.values()]
+            assert cases.count("no_bank_match") == 1, f"seed={seed}: {cases.count('no_bank_match')}"
+            no_match = [e for e in gt.values() if e["case"] == "no_bank_match"]
+            assert no_match[0]["resolution"] == "unexplained"
+
+            # 7. Agent-only scenarios: two rows each, with the right ground truth
+            for case, resolution in (("utr_typo", "matched"),
+                                     ("utr_in_narration", "matched"),
+                                     ("short_credit", "unexplained")):
+                tagged = [e for e in gt.values() if e["case"] == case]
+                assert len(tagged) == 2, f"seed={seed}: {case} has {len(tagged)} rows"
+                assert all(e["resolution"] == resolution for e in tagged), (seed, case)
+                if resolution == "matched":
+                    assert all(e["bank_utr"] for e in tagged)
 
 
 # ---------------------------------------------------------------------------
@@ -238,6 +246,7 @@ class TestProperty3BankStatementAmountInvariant:
             bank_by_utr: dict[str, int] = {
                 br["utr"]: int(br["credit_amount"]) for br in bank_rows
             }
+            gt = json.loads((output_dir / "ground_truth.json").read_text(encoding="utf-8"))
 
             # Group settlement rows by settlement_id
             batch_data: dict[str, list[dict]] = {}
@@ -275,6 +284,14 @@ class TestProperty3BankStatementAmountInvariant:
                     if r["type"] == "payment" and r["on_hold"] == "false"
                 )
                 actual = bank_by_utr[utr]
+                # The short-credit decoy is short by an amount that no fee,
+                # GST or rounding explains.
+                if gt[batch[0]["entity_id"]]["case"] == "short_credit":
+                    gap = expected - actual
+                    fees = {int(r["fee"]) for r in batch} | {sum(int(r["fee"]) for r in batch)}
+                    taxes = {int(r["tax"]) for r in batch} | {sum(int(r["tax"]) for r in batch)}
+                    assert gap > 2 and gap not in fees | taxes, (seed, sid, gap)
+                    continue
                 # Rounding-drift batches differ by exactly 1–2 paise, and the
                 # single duplicated-deduction batch is short by its GST amount.
                 if actual != expected:

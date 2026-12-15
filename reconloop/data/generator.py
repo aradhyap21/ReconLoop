@@ -28,7 +28,21 @@ Data model
 * **Duplicated deduction** — one single-row batch whose bank credit is short
   by exactly its GST amount (tax deducted twice).  The deduction pass closes
   it as ``TAX_DEDUCTION``.
+
+Cases only the agent layer can resolve (rules leave them unresolved):
+
+* **UTR typo** — a two-row batch whose report UTR differs from the bank's UTR
+  by one character; the amount is exact.  Ground truth: ``matched``.
+* **UTR only in narration** — a two-row batch whose bank row carries the
+  bank's own reference in ``utr``; the Razorpay UTR appears only in the
+  narration.  Ground truth: ``matched``.
+* **Short credit (decoy)** — a two-row batch with the right UTR, but the bank
+  paid 0.3–1.5 % less and the gap is no fee or GST.  Ground truth:
+  ``unexplained`` — the agent must not force a match.
 * **Unexplained** — exactly one row with a non-null UTR that matches nothing.
+
+Every ``ground_truth.json`` entry also carries a ``case`` tag naming its
+scenario, so results can be broken down per scenario.
 
 CLI usage::
 
@@ -70,6 +84,19 @@ PERIOD_DAYS = 7
 UTR_LENGTH = 15
 TRUNCATED_UTR_LENGTH = 7
 
+_CASE_BY_KIND: dict[str, str] = {
+    "regular": "exact",
+    "null_utr": "null_utr",
+    "truncated": "truncated_utr",
+    "duplicate_gst": "duplicate_gst",
+    "utr_typo": "utr_typo",
+    "utr_in_narration": "utr_in_narration",
+    "short_credit": "short_credit",
+    "unexplained": "no_bank_match",
+    "pending": "pending",
+}
+"""Ground-truth ``case`` tag for each batch kind (row-level tags override)."""
+
 
 # ---------------------------------------------------------------------------
 # Internal structures
@@ -83,7 +110,7 @@ class _Batch:
     settlement_id: str
     utr: str | None  # UTR shown in the settlement report
     period: int
-    kind: str = "regular"  # regular | null_utr | truncated | unexplained | pending | agent
+    kind: str = "regular"  # see _CASE_BY_KIND
     bank_utr: str | None = None  # UTR the bank actually used (None → no bank credit)
     drift: int = 0
     rows: list[dict[str, Any]] = field(default_factory=list)
@@ -204,7 +231,7 @@ def generate(seed: int, output_dir: Path) -> None:
     # -----------------------------------------------------------------
     # Phase 1 — regular batches (periods 0, 1, 2)
     # -----------------------------------------------------------------
-    num_regular_rows = random.randint(142, 285)
+    num_regular_rows = random.randint(136, 279)
     batches: list[_Batch] = []
     remaining = num_regular_rows
     while remaining > 0:
@@ -238,10 +265,41 @@ def generate(seed: int, output_dir: Path) -> None:
     trunc_batch.bank_utr = trunc_full_utr
     trunc_batch.rows = [_payment_row(trunc_batch)]
 
-    agent_utr = unique("UTR", UTR_LENGTH - 3)
-    agent_batch = _Batch(unique("batch_", 10), agent_utr, random.randint(0, 2), "agent")
-    agent_batch.bank_utr = agent_utr
-    agent_batch.rows = [_payment_row(agent_batch)]
+    gst_utr = unique("UTR", UTR_LENGTH - 3)
+    gst_batch = _Batch(unique("batch_", 10), gst_utr, random.randint(0, 2), "duplicate_gst")
+    gst_batch.bank_utr = gst_utr
+    gst_batch.rows = [_payment_row(gst_batch)]
+
+    def same_day_batch(kind: str, report_utr: str, bank_utr: str) -> _Batch:
+        """A two-row batch created on one day, so its credit is within ±3 days."""
+        batch = _Batch(unique("batch_", 10), report_utr, random.randint(0, 2), kind)
+        batch.bank_utr = bank_utr
+        day = _random_time_in_period(batch.period)
+        batch.rows = [
+            _payment_row(batch, created_at=day.replace(hour=random.randint(0, 23),
+                                                       minute=random.randint(0, 59)))
+            for _ in range(2)
+        ]
+        return batch
+
+    # UTR typo: one character of the bank UTR is mistyped in the report
+    typo_bank_utr = unique("UTR", UTR_LENGTH - 3)
+    pos = random.randint(3, UTR_LENGTH - 1)
+    chars = string.ascii_uppercase + string.digits
+    typo_utr = typo_bank_utr
+    while typo_utr == typo_bank_utr or typo_utr in used_ids:
+        typo_utr = typo_bank_utr[:pos] + random.choice(chars) + typo_bank_utr[pos + 1:]
+    used_ids.add(typo_utr)
+    typo_batch = same_day_batch("utr_typo", typo_utr, typo_bank_utr)
+
+    # UTR only in narration: the bank's utr column holds its own reference
+    narration_batch = same_day_batch(
+        "utr_in_narration", unique("UTR", UTR_LENGTH - 3), unique("BNKREF", UTR_LENGTH - 6)
+    )
+
+    # Short credit decoy: right UTR, unexplained shortfall
+    short_utr = unique("UTR", UTR_LENGTH - 3)
+    short_batch = same_day_batch("short_credit", short_utr, short_utr)
 
     unexp_batch = _Batch(unique("batch_unexp_", 8), unique("UTR", UTR_LENGTH - 3),
                          random.randint(0, 1), "unexplained")
@@ -286,6 +344,7 @@ def generate(seed: int, output_dir: Path) -> None:
             "settled_at": datetime(value_day.year, value_day.month, value_day.day,
                                    10, 0, 0, tzinfo=IST),
             "_gt": ("matched", adj_utr),
+            "_case": "cross_period_refund",
         })
         batch.rows.append(row)
         refund_adjustments.append({
@@ -295,9 +354,11 @@ def generate(seed: int, output_dir: Path) -> None:
             "credit_amount": -amount,
         })
 
+    agent_batches = [typo_batch, narration_batch, short_batch]
     total_rows = (
         sum(len(b.rows) for b in batches)
-        + len(null_batch.rows) + 1 + 1 + 1  # truncated, agent, unexplained
+        + len(null_batch.rows) + 1 + 1 + 1  # truncated, duplicate GST, unexplained
+        + sum(len(b.rows) for b in agent_batches)
     )
     pending_size = random.randint(2, 3)
     total_rows += pending_size
@@ -314,22 +375,34 @@ def generate(seed: int, output_dir: Path) -> None:
             "settled_at": None,
             "dispute_id": unique("disp_", 10),
             "_gt": ("disputed", None),
+            "_case": "disputed",
         })
 
     # -----------------------------------------------------------------
     # Phase 5 — bank credits
     # -----------------------------------------------------------------
     bank_rows: list[dict[str, Any]] = []
-    credit_batches = batches + [null_batch, trunc_batch, agent_batch]
+    credit_batches = batches + [null_batch, trunc_batch, gst_batch] + agent_batches
     for batch in credit_batches:
         paid = [r for r in batch.rows if _is_settled_payment(r)]
-        credit = sum(_net(r) for r in paid) + batch.drift
-        if batch.kind == "agent":
+        net = sum(_net(r) for r in paid)
+        credit = net + batch.drift
+        narration = f"NEFT CR {batch.bank_utr} RAZORPAY SETTLEMENT"
+        if batch.kind == "duplicate_gst":
             credit -= int(paid[0]["tax"])  # GST deducted a second time
+        elif batch.kind == "utr_in_narration":
+            narration = f"NEFT CR BNK INWARD RAZORPAY SETTLEMENT REF {batch.utr}"
+        elif batch.kind == "short_credit":
+            explained = {int(r["fee"]) for r in paid} | {int(r["tax"]) for r in paid}
+            explained |= {sum(int(r["fee"]) for r in paid), sum(int(r["tax"]) for r in paid)}
+            gap = 0
+            while gap <= 2 or gap in explained:
+                gap = random.randint(int(net * 0.003), int(net * 0.015))
+            credit -= gap
         value_day = max(r["settled_at"] for r in paid).date()
         bank_rows.append({
             "value_date": value_day,
-            "narration": f"NEFT CR {batch.bank_utr} RAZORPAY SETTLEMENT",
+            "narration": narration,
             "utr": batch.bank_utr,
             "credit_amount": credit,
         })
@@ -367,9 +440,12 @@ def generate(seed: int, output_dir: Path) -> None:
         "null_utr": ("data_insufficient", None),
         "truncated": ("data_insufficient", None),
         "unexplained": ("unexplained", None),
+        "short_credit": ("unexplained", None),
         "pending": ("pending", None),
     }
-    all_batches = batches + [null_batch, trunc_batch, agent_batch, unexp_batch, pending_batch]
+    drift_ids = {b.settlement_id for b in batches if b.drift}
+    all_batches = (batches + [null_batch, trunc_batch, gst_batch] + agent_batches
+                   + [unexp_batch, pending_batch])
     all_rows: list[dict[str, Any]] = []
     ground_truth: dict[str, dict[str, Any]] = {}
     for batch in all_batches:
@@ -381,7 +457,12 @@ def generate(seed: int, output_dir: Path) -> None:
                 outcome = special_gt[batch.kind]
             else:
                 outcome = ("matched", batch.bank_utr)
-            ground_truth[row["entity_id"]] = {"resolution": outcome[0], "bank_utr": outcome[1]}
+            case = row.get("_case") or (
+                "rounding" if batch.settlement_id in drift_ids else _CASE_BY_KIND[batch.kind]
+            )
+            ground_truth[row["entity_id"]] = {
+                "resolution": outcome[0], "bank_utr": outcome[1], "case": case,
+            }
             row["description"] = f"{row['type'].capitalize()} {row['order_id']}"
             all_rows.append(row)
 

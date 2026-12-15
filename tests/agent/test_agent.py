@@ -923,3 +923,53 @@ class TestParseValidation:
         client = make_client()
         assert TIMEOUT_SECONDS == 30.0
         assert client.timeout == 30.0
+
+
+class TestBatchContextAndMatchGuard:
+    """Batch-level candidates, narration in the prompt, and the match guard."""
+
+    def test_batch_net_admits_batch_credit_as_candidate(self) -> None:
+        row = _make_settlement_row(amount=100_000, fee=2_000, tax=360)  # net 97,640
+        batch_credit = _make_bank_row(utr="UTR_BATCH", credit_amount=300_000)
+        assert _build_candidates(row, [batch_credit]) == []
+        assert _build_candidates(row, [batch_credit], batch_net=300_500) == [batch_credit]
+
+    def test_user_message_includes_batch_totals_and_narration(self) -> None:
+        from dataclasses import replace
+
+        from reconloop.agent.agent import _build_user_message
+
+        row = _make_settlement_row(entity_id="pay_A")
+        other = replace(row, entity_id="pay_B", amount=50_000, fee=1_000, tax=180)
+        held = replace(row, entity_id="pay_C", on_hold=True, dispute_id="d1")
+        bank = BankRow(value_date=_BASE_DATE, narration="NEFT CR REF UTR12345",
+                       utr="BNKREF1", credit_amount=146_460)
+        text = _build_user_message(row, [bank], [row, other, held])
+        assert "rows:           3 (2 settled payments counted in the bank credit)" in text
+        assert "batch_net:      146460 paise" in text
+        assert "gap_vs_batch_net: 0 paise, narration: NEFT CR REF UTR12345" in text
+
+    def test_reference_mismatch_is_a_valid_match(self) -> None:
+        r = _parse_agent_response("e1", json.dumps({
+            "resolution": "matched", "matched_bank_row": "BNKREF1", "confidence": 0.9,
+            "category": "REFERENCE_MISMATCH", "rationale": "UTR in narration."}))
+        assert r.resolution == "matched" and r.matched_bank_row == "BNKREF1"
+
+    @pytest.mark.parametrize("category", ["PARTIAL_PAYMENT", "UNEXPLAINED", "DISPUTED",
+                                          "DATA_INSUFFICIENT", "PENDING_SETTLEMENT"])
+    def test_unexplained_categories_cannot_match(self, category: str) -> None:
+        r = _parse_agent_response("e1", json.dumps({
+            "resolution": "matched", "matched_bank_row": "UTR1", "confidence": 0.99,
+            "category": category, "rationale": "x"}))
+        assert r.resolution == "exception" and r.matched_bank_row is None
+        assert r.category == category
+
+    def test_run_agent_layer_passes_batch_context(self) -> None:
+        client = MagicMock(spec=anthropic.Anthropic)
+        client.beta.messages.create.return_value = _make_mock_text_response(
+            {"resolution": "exception", "matched_bank_row": None, "confidence": 0.9,
+             "category": "UNEXPLAINED", "rationale": "x"})
+        row = _make_settlement_row()
+        run_agent_layer([row], [], client, {}, batches={row.settlement_id: [row]})
+        content = client.beta.messages.create.call_args.kwargs["messages"][0]["content"]
+        assert f"Settlement batch {row.settlement_id}" in content

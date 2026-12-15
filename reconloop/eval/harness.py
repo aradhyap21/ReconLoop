@@ -31,7 +31,7 @@ Special behaviours
 
 import json
 import logging
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -88,6 +88,8 @@ class MetricsReport:
             Keys are category/resolution strings (e.g. ``"matched"``,
             ``"pending"``); values are dicts with ``"correct"`` and
             ``"incorrect"`` integer counts.
+        per_case: Correct / incorrect counts per scenario, keyed by the
+            optional ``case`` tag in ground truth (empty when untagged).
         confusion_cases: Every disagreement between predicted and ground-truth
             resolution.  Each entry is a dict with keys ``"entity_id"``,
             ``"predicted"``, and ``"actual"``.
@@ -98,6 +100,7 @@ class MetricsReport:
     recall: float
     per_category: dict[str, dict[str, int]]
     confusion_cases: list[dict[str, str]]
+    per_case: dict[str, dict[str, int]] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -148,6 +151,7 @@ def evaluate(
     total_count = len(ground_truth)
     confusion_cases: list[dict[str, str]] = []
     per_category: dict[str, dict[str, int]] = {}
+    per_case: dict[str, dict[str, int]] = {}
 
     for entity_id, gt_entry in ground_truth.items():
         actual_resolution: str = gt_entry["resolution"] or ""
@@ -176,6 +180,10 @@ def evaluate(
         cat = actual_resolution
         if cat not in per_category:
             per_category[cat] = {"correct": 0, "incorrect": 0}
+        case = gt_entry.get("case")
+        if case:
+            bucket = per_case.setdefault(case, {"correct": 0, "incorrect": 0})
+            bucket["correct" if is_correct else "incorrect"] += 1
         if is_correct:
             per_category[cat]["correct"] += 1
             correct_count += 1
@@ -212,6 +220,7 @@ def evaluate(
         precision=precision,
         recall=recall,
         per_category=per_category,
+        per_case=dict(sorted(per_case.items())),
         confusion_cases=confusion_cases,
     )
 
@@ -271,7 +280,12 @@ def _load_ground_truth(path: Path) -> dict[str, dict[str, str | None]]:
             )
         bank_utr_raw = entry.get("bank_utr")
         bank_utr: str | None = bank_utr_raw if isinstance(bank_utr_raw, str) else None
-        result[entity_id] = {"resolution": resolution, "bank_utr": bank_utr}
+        case_raw = entry.get("case")
+        result[entity_id] = {
+            "resolution": resolution,
+            "bank_utr": bank_utr,
+            "case": case_raw if isinstance(case_raw, str) else None,
+        }
 
     return result
 
@@ -367,6 +381,13 @@ def _print_summary(report: MetricsReport) -> None:
             )
     else:
         print("  (no categories)")
+
+    if report.per_case:
+        print("\nPer-Scenario Breakdown:")
+        for name, counts in report.per_case.items():
+            total = counts["correct"] + counts["incorrect"]
+            print(f"  {name:<30} correct={counts['correct']:>4}  incorrect={counts['incorrect']:>4}"
+                  f"  ({counts['correct'] / total:.1%})")
 
     print(f"\nConfusion Cases ({len(report.confusion_cases)} total):")
     if report.confusion_cases:

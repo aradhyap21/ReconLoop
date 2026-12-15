@@ -34,6 +34,7 @@ from dotenv import load_dotenv
 
 from reconloop.agent.tools import TOOL_SCHEMAS, ToolRegistry
 from reconloop.data.loader import BankRow, SettlementRow
+from reconloop.matcher.exact import settled_payment_rows
 
 # ---------------------------------------------------------------------------
 # Environment / configuration
@@ -59,9 +60,15 @@ _FALLBACK_BETA: str = "server-side-fallback-2026-07-01"
 
 _VALID_CATEGORIES: frozenset[str] = frozenset({
     "FEE_DEDUCTION", "TAX_DEDUCTION", "ROUNDING", "PARTIAL_PAYMENT",
-    "CROSS_PERIOD_REFUND", "PENDING_SETTLEMENT", "DISPUTED",
+    "CROSS_PERIOD_REFUND", "REFERENCE_MISMATCH", "PENDING_SETTLEMENT", "DISPUTED",
     "DATA_INSUFFICIENT", "UNEXPLAINED",
 })
+
+_MATCHABLE_CATEGORIES: frozenset[str] = frozenset({
+    "FEE_DEDUCTION", "TAX_DEDUCTION", "ROUNDING", "CROSS_PERIOD_REFUND",
+    "REFERENCE_MISMATCH",
+})
+"""Categories that explain a match.  Any other category forces ``exception``."""
 
 
 def agent_model() -> str:
@@ -164,14 +171,18 @@ class AgentRunStats:
 # ---------------------------------------------------------------------------
 
 
-def _build_candidates(row: SettlementRow, bank_rows: list[BankRow]) -> list[BankRow]:
+def _build_candidates(
+    row: SettlementRow, bank_rows: list[BankRow], batch_net: int | None = None
+) -> list[BankRow]:
     """Return bank rows that are plausible candidates for *row*.
 
     A bank row is a candidate when **both** of the following conditions hold:
 
     1. ``|value_date − created_at.date()| ≤ 3`` calendar days.
     2. ``|credit_amount − net| / net ≤ 0.02`` (±2 %), where
-       ``net = row.amount − row.fee − row.tax``.
+       ``net = row.amount − row.fee − row.tax`` — or, when *batch_net* is
+       given, the same test against the batch's net (a batch is credited as
+       one bank row, so a multi-row batch's credit never matches one row).
 
     When ``net`` is zero or negative the amount filter is skipped and all bank
     rows within the date window are returned.
@@ -179,6 +190,7 @@ def _build_candidates(row: SettlementRow, bank_rows: list[BankRow]) -> list[Bank
     Args:
         row:       The unresolved :class:`~data.loader.SettlementRow`.
         bank_rows: The full list of :class:`~data.loader.BankRow` objects.
+        batch_net: Net of the row's batch (settled payment rows), if known.
 
     Returns:
         A (possibly empty) list of candidate :class:`~data.loader.BankRow` objects.
@@ -195,8 +207,10 @@ def _build_candidates(row: SettlementRow, bank_rows: list[BankRow]) -> list[Bank
 
         # --- amount filter -----------------------------------------------------
         if net > 0:
-            amount_ratio = abs(bank_row.credit_amount - net) / net
-            if amount_ratio > _AMOUNT_TOLERANCE_PCT:
+            targets = [net] + ([batch_net] if batch_net and batch_net > 0 else [])
+            if all(
+                abs(bank_row.credit_amount - t) / t > _AMOUNT_TOLERANCE_PCT for t in targets
+            ):
                 continue
 
         candidates.append(bank_row)
@@ -287,8 +301,10 @@ def _parse_agent_response(entity_id: str, text: str) -> AgentResolution:
         category = "UNEXPLAINED"
     rationale: str = str(data.get("rationale", "No rationale provided"))
 
-    # A match must name the bank row it matched
-    if resolution == "matched" and matched_bank_row is None:
+    # A match must name the bank row it matched, with a category that explains it
+    if resolution == "matched" and (
+        matched_bank_row is None or category not in _MATCHABLE_CATEGORIES
+    ):
         resolution = "exception"
 
     # Enforce confidence threshold (Requirement 5.6)
@@ -309,58 +325,85 @@ def _build_system_prompt() -> str:
     """Return the system prompt given to the Claude model for each case.
 
     Returns:
-        A multi-line string describing the agent's role and output format.
+        A multi-line string describing the agent's role, rules and output format.
     """
     return (
         "You are a settlement reconciliation expert for a payment processing company. "
-        "Your task is to analyse an unresolved payment transaction and determine why "
-        "it did not match any bank statement entry through the deterministic rules. "
-        "Amounts are integers in paise (100 paise = 1 rupee). net = amount - fee - tax, "
-        "where fee is the ~2% MDR and tax is 18% GST on the fee.\n\n"
-        "Guidance:\n"
-        "- Mark a case \"matched\" only when a specific candidate bank row's credit is "
-        "explained exactly by an identifiable deduction (e.g. the gap equals the fee "
-        "or the tax); give that row's UTR as matched_bank_row.\n"
-        "- Use compute_variance to measure the gap between the transaction and a "
-        "candidate before deciding.\n"
-        "- If no candidate is explained, answer \"exception\" with category "
-        "UNEXPLAINED. Never guess a match.\n"
-        "\n"
-        "You have access to three tools:\n"
-        "- lookup_order(order_id): retrieves order metadata\n"
-        "- lookup_dispute(dispute_id): retrieves dispute status and timeline\n"
-        "- compute_variance(candidate_pair): computes the numeric gap between a "
-        "settlement row and a bank row\n"
-        "\n"
+        "Deterministic rules could not match the transaction below to the bank "
+        "statement; decide what happened.\n\n"
+        "Facts:\n"
+        "- Amounts are integers in paise (100 paise = 1 rupee). net = amount - fee - tax, "
+        "where fee is the ~2% MDR and tax is 18% GST on the fee.\n"
+        "- The bank credits a whole settlement batch as one row, so compare candidates "
+        "with the batch net (given below), not only with this row's net.\n"
+        "- The rules already tried: exact UTR + exact amount, a 1-2 paise rounding "
+        "drift, and a shortfall equal to exactly one fee or GST amount.\n\n"
+        "Answer \"matched\" only when ONE candidate is clearly this batch's credit:\n"
+        "- its reference identifies the batch - the same UTR, a UTR that differs by a "
+        "single mistyped character, or the batch's UTR quoted in the narration - AND\n"
+        "- its amount equals the batch net, or differs only by a deduction you can name.\n"
+        "Use category REFERENCE_MISMATCH when the amount is exact but the reference only "
+        "matches by typo or narration; FEE_DEDUCTION / TAX_DEDUCTION / ROUNDING when an "
+        "identifiable deduction explains the gap.\n\n"
+        "Answer \"exception\" otherwise. In particular, if the UTR matches but the bank "
+        "paid less and you cannot attribute the gap, use PARTIAL_PAYMENT or UNEXPLAINED "
+        "with resolution \"exception\" - an unexplained shortfall must be investigated, "
+        "never closed. Never guess a match.\n\n"
+        "Tools:\n"
+        "- lookup_order(order_id): order metadata\n"
+        "- lookup_dispute(dispute_id): dispute status and timeline\n"
+        "- compute_variance(candidate_pair): gap between a settlement and a bank row; pass "
+        "the batch totals (amount, fee, tax) as settlement_row to compare a whole batch\n\n"
         "After investigating, reply with only a JSON object containing exactly these fields:\n"
         '{"resolution": "matched" or "exception", '
-        '"matched_bank_row": "<UTR string or null>", '
-        '"confidence": <float 0.0–1.0>, '
+        '"matched_bank_row": "<the bank row\'s utr field, or null>", '
+        '"confidence": <float 0.0-1.0>, '
         '"category": "<one of: FEE_DEDUCTION, TAX_DEDUCTION, ROUNDING, PARTIAL_PAYMENT, '
-        "CROSS_PERIOD_REFUND, PENDING_SETTLEMENT, DISPUTED, DATA_INSUFFICIENT, UNEXPLAINED>\", "
+        "CROSS_PERIOD_REFUND, REFERENCE_MISMATCH, PENDING_SETTLEMENT, DISPUTED, "
+        "DATA_INSUFFICIENT, UNEXPLAINED>\", "
         '"rationale": "<one plain-language sentence>"}'
     )
 
 
-def _build_user_message(row: SettlementRow, candidates: list[BankRow]) -> str:
+def _build_user_message(
+    row: SettlementRow,
+    candidates: list[BankRow],
+    batch_rows: list[SettlementRow] | None = None,
+) -> str:
     """Build the user-turn message for a specific unresolved transaction.
 
     Args:
         row:        The :class:`~data.loader.SettlementRow` to investigate.
         candidates: Candidate :class:`~data.loader.BankRow` objects within the
                     date/amount window.
+        batch_rows: All rows of the row's settlement batch, if known.
 
     Returns:
-        A formatted string describing the transaction and candidate bank rows.
+        A formatted string describing the transaction, its batch and the
+        candidate bank rows.
     """
     net = row.amount - row.fee - row.tax
+    paid = settled_payment_rows(batch_rows) if batch_rows else [row]
+    batch_net = sum(r.amount - r.fee - r.tax for r in paid)
     candidates_text = (
         "\n".join(
-            f"  - UTR: {b.utr}, date: {b.value_date}, credit: {b.credit_amount} paise"
+            f"  - UTR: {b.utr}, date: {b.value_date}, credit: {b.credit_amount} paise, "
+            f"gap_vs_batch_net: {b.credit_amount - batch_net} paise, "
+            f"narration: {b.narration}"
             for b in candidates
         )
         if candidates
         else "  (none)"
+    )
+    batch_text = (
+        f"Settlement batch {row.settlement_id}:\n"
+        f"  rows:           {len(batch_rows or [row])} "
+        f"({len(paid)} settled payments counted in the bank credit)\n"
+        f"  batch_amount:   {sum(r.amount for r in paid)} paise\n"
+        f"  batch_fee:      {sum(r.fee for r in paid)} paise\n"
+        f"  batch_tax:      {sum(r.tax for r in paid)} paise\n"
+        f"  batch_net:      {batch_net} paise\n"
+        f"\n"
     )
 
     return (
@@ -378,7 +421,8 @@ def _build_user_message(row: SettlementRow, candidates: list[BankRow]) -> str:
         f"  created_at:     {row.created_at.isoformat()}\n"
         f"  settled_at:     {row.settled_at.isoformat() if row.settled_at else 'null'}\n"
         f"\n"
-        f"Candidate bank rows (within ±3 days and ±2% amount):\n"
+        f"{batch_text}"
+        f"Candidate bank rows (within ±3 days and ±2% of the row or batch net):\n"
         f"{candidates_text}\n"
         f"\n"
         f"Please investigate and respond with a JSON resolution object."
@@ -440,6 +484,7 @@ def _process_single_case(
     tool_registry: ToolRegistry,
     stats: AgentRunStats | None = None,
     trace_dir: Path | None = None,
+    batch_rows: list[SettlementRow] | None = None,
 ) -> AgentResolution:
     """Run the agentic loop for a single unresolved transaction.
 
@@ -454,6 +499,7 @@ def _process_single_case(
         tool_registry:    Mapping of tool names to callable functions.
         stats:            Optional usage counters, updated in place.
         trace_dir:        Optional directory for a per-case JSON trace.
+        batch_rows:       All rows of the row's settlement batch, if known.
 
     Returns:
         An :class:`AgentResolution` for *row*.
@@ -461,9 +507,13 @@ def _process_single_case(
     stats = stats if stats is not None else AgentRunStats()
     stats.cases += 1
     model = agent_model()
-    candidates = _build_candidates(row, bank_rows)
+    batch_net = (
+        sum(r.amount - r.fee - r.tax for r in settled_payment_rows(batch_rows))
+        if batch_rows else None
+    )
+    candidates = _build_candidates(row, bank_rows, batch_net)
     system_prompt = _build_system_prompt()
-    user_message = _build_user_message(row, candidates)
+    user_message = _build_user_message(row, candidates, batch_rows)
 
     messages: list[BetaMessageParam] = [{"role": "user", "content": user_message}]
     trace: dict[str, Any] = {
@@ -569,6 +619,7 @@ def run_agent_layer(
     tool_registry: ToolRegistry,
     stats: AgentRunStats | None = None,
     trace_dir: Path | None = None,
+    batches: dict[str, list[SettlementRow]] | None = None,
 ) -> list[AgentResolution]:
     """Process unresolved transactions through the Claude reasoning loop.
 
@@ -598,6 +649,8 @@ def run_agent_layer(
         stats:             Optional usage counters, updated in place.
         trace_dir:         Optional directory where one JSON trace per case is
                            written (``<entity_id>.json``).
+        batches:           Rows grouped by ``settlement_id``; gives the agent
+                           each row's batch context.
 
     Returns:
         One :class:`AgentResolution` per element of *unresolved*, in order.
@@ -607,7 +660,8 @@ def run_agent_layer(
         logger.info("agent: processing entity_id=%s", row.entity_id)
         resolutions.append(
             _process_single_case(
-                row, bank_rows, anthropic_client, tool_registry, stats, trace_dir
+                row, bank_rows, anthropic_client, tool_registry, stats, trace_dir,
+                batches.get(row.settlement_id) if batches else None,
             )
         )
     return resolutions

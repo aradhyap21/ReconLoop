@@ -31,6 +31,7 @@ CategoryCode = Literal[
     "ROUNDING",
     "PARTIAL_PAYMENT",
     "CROSS_PERIOD_REFUND",
+    "REFERENCE_MISMATCH",
     "PENDING_SETTLEMENT",
     "DISPUTED",
     "DATA_INSUFFICIENT",
@@ -46,6 +47,7 @@ CategoryCode = Literal[
 | ROUNDING              | ±1–2 paise rounding drift in fee/tax calculation               |
 | PARTIAL_PAYMENT       | Bank credit covers only part of the expected settlement amount |
 | CROSS_PERIOD_REFUND   | Refund deduction landed in settlement period N+1 or N+2        |
+| REFERENCE_MISMATCH    | Amount exact; UTR mistyped or only present in the narration    |
 | PENDING_SETTLEMENT    | Transaction is within the method-specific settlement window    |
 | DISPUTED              | Active dispute; resolution deferred pending dispute outcome    |
 | DATA_INSUFFICIENT     | No valid UTR available for the settlement batch                |

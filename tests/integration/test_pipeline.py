@@ -54,11 +54,27 @@ class _Response:
 
 
 _FIELD = re.compile(r"^\s+(\w+):\s+(\S+)", re.MULTILINE)
-_CANDIDATE = re.compile(r"UTR: (\S+), date: \S+, credit: (-?\d+) paise")
+_CANDIDATE = re.compile(
+    r"UTR: (\S+), date: \S+, credit: (-?\d+) paise, gap_vs_batch_net: (-?\d+) paise, "
+    r"narration: (.*)$",
+    re.MULTILINE,
+)
+
+
+def _reference_matches(report_utr: str, bank_utr: str, narration: str) -> bool:
+    """Same UTR, a one-character typo, or the report UTR quoted in the narration."""
+    if bank_utr == report_utr or report_utr in narration:
+        return True
+    return len(bank_utr) == len(report_utr) and sum(
+        a != b for a, b in zip(bank_utr, report_utr)) == 1
 
 
 class _FakeMessages:
-    """Behaves like a careful model: measure the first candidate, then decide."""
+    """Behaves like a careful model: measure the best candidate, then decide.
+
+    Matches only when the reference is reconcilable AND the amount is exact or
+    explained by one deduction; an unexplained shortfall is an exception.
+    """
 
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
@@ -68,15 +84,19 @@ class _FakeMessages:
         messages = kwargs["messages"]
         first = messages[0]["content"]
         fields = dict(_FIELD.findall(first))
+        report_utr = fields["settlement_utr"]
         candidates = _CANDIDATE.findall(first)
+        if not candidates:
+            return self._final("exception", None, 0.9, "UNEXPLAINED",
+                               "No bank credit is close to this transaction.")
+        candidates.sort(key=lambda c: not _reference_matches(report_utr, c[0], c[3]))
+        utr, credit, _gap, narration = candidates[0]
 
         if len(messages) == 1:
-            if not candidates:
-                return self._final("exception", None, 0.9, "UNEXPLAINED",
-                                   "No bank credit is close to this transaction.")
-            utr, credit = candidates[0]
             pair = {
-                "settlement_row": {k: int(fields[k]) for k in ("amount", "fee", "tax")},
+                "settlement_row": {"amount": int(fields["batch_amount"]),
+                                   "fee": int(fields["batch_fee"]),
+                                   "tax": int(fields["batch_tax"])},
                 "bank_row": {"utr": utr, "credit_amount": int(credit)},
             }
             return _Response(
@@ -86,12 +106,16 @@ class _FakeMessages:
             )
 
         result = json.loads(messages[-1]["content"][0]["content"])
-        utr = candidates[0][0]
-        if result.get("likely_category") in ("TAX_DEDUCTION", "FEE_DEDUCTION"):
-            return self._final("matched", utr, 0.93, result["likely_category"],
-                               "The bank credit is short by exactly one deduction.")
-        return self._final("exception", None, 0.8, "UNEXPLAINED",
-                           "The gap is not explained by any deduction.")
+        if _reference_matches(report_utr, utr, narration):
+            if result["gap_paise"] == 0 and utr != report_utr:
+                return self._final("matched", utr, 0.92, "REFERENCE_MISMATCH",
+                                   "Amount is exact and the reference differs only by a typo "
+                                   "or appears in the narration.")
+            if result.get("likely_category") in ("TAX_DEDUCTION", "FEE_DEDUCTION"):
+                return self._final("matched", utr, 0.93, result["likely_category"],
+                                   "The bank credit is short by exactly one deduction.")
+        return self._final("exception", None, 0.85, "PARTIAL_PAYMENT",
+                           "The bank paid less than the batch net and the gap is unexplained.")
 
     @staticmethod
     def _final(resolution: str, utr: str | None, confidence: float,
@@ -116,9 +140,10 @@ class FakeClient:
 
 def _fake_runner(client: FakeClient) -> pipeline.AgentRunner:
     def runner(rows: list[SettlementRow], bank_rows: list[BankRow],
-               stats: AgentRunStats, trace_dir: Path | None) -> list[Any]:
+               stats: AgentRunStats, trace_dir: Path | None,
+               batches: dict[str, list[SettlementRow]]) -> list[Any]:
         return run_agent_layer(rows, bank_rows, client, TOOL_REGISTRY,  # type: ignore[arg-type]
-                               stats, trace_dir)
+                               stats, trace_dir, batches)
     return runner
 
 
@@ -151,7 +176,8 @@ def test_full_pipeline_with_agent(dataset: Path, tmp_path: Path,
     assert {r["entity_id"] for r in records} == set(gt)
 
     metrics = json.loads((out / "metrics.json").read_text())
-    assert set(metrics) == {"match_rate", "precision", "recall", "per_category", "confusion_cases"}
+    assert set(metrics) == {"match_rate", "precision", "recall", "per_category",
+                            "confusion_cases", "per_case"}
     assert metrics["match_rate"] == 1.0 and metrics["precision"] == 1.0
     assert "100% match rate" in caplog.text  # Requirement 7.4 warning
 
@@ -164,10 +190,20 @@ def test_full_pipeline_with_agent(dataset: Path, tmp_path: Path,
     deduction = [r for r in records if r["resolved_by"] == "deduction"]
     assert len(deduction) == 1 and deduction[0]["category"] == "TAX_DEDUCTION"
 
-    # Only the genuinely unexplained row reaches the agent, which keeps it UNEXPLAINED
-    agent_records = [r for r in records if r["resolved_by"] == "agent"]
-    assert [r["category"] for r in agent_records] == ["UNEXPLAINED"]
-    assert (out / "agent_traces" / f"{agent_records[0]['entity_id']}.json").exists()
+    # The agent handles exactly the agent-only scenarios, and gets each one right
+    agent_records = {r["entity_id"]: r for r in records if r["resolved_by"] == "agent"}
+    by_case: dict[str, list[dict[str, Any]]] = {}
+    for eid, rec in agent_records.items():
+        by_case.setdefault(gt[eid]["case"], []).append(rec)
+    assert sorted(by_case) == ["no_bank_match", "short_credit", "utr_in_narration", "utr_typo"]
+    for case in ("utr_typo", "utr_in_narration"):
+        assert all(r["resolution"] == "matched" and r["category"] == "REFERENCE_MISMATCH"
+                   for r in by_case[case])
+    assert all(r["resolution"] == "exception" for r in by_case["short_credit"])
+    assert [r["category"] for r in by_case["no_bank_match"]] == ["UNEXPLAINED"]
+    for eid in agent_records:
+        assert (out / "agent_traces" / f"{eid}.json").exists()
+    assert all(c == {"correct": c["correct"], "incorrect": 0} for c in metrics["per_case"].values())
 
     summary = json.loads((out / "run_summary.json").read_text())
     assert summary["total_transactions"] == len(gt)
@@ -179,11 +215,14 @@ def test_pipeline_without_agent(dataset: Path, tmp_path: Path) -> None:
     result = pipeline.run_pipeline(dataset, tmp_path / "out", use_agent=False)
     assert result.agent_status == "disabled"
     assert result.metrics is not None
-    # The deduction rule closes the GST case, so no API key is needed for 100 %
-    assert result.metrics.match_rate == 1.0
+    # Rules never false-match, and the only misses are the agent-only matches
+    gt = _gt(dataset)
+    assert 0.95 < result.metrics.match_rate < 1.0
     assert result.metrics.precision == 1.0
-    assert result.metrics.confusion_cases == []
-    assert [r.category for r in result.records if r.resolved_by == "agent"] == ["UNEXPLAINED"]
+    missed = {gt[c["entity_id"]]["case"] for c in result.metrics.confusion_cases}
+    assert missed == {"utr_typo", "utr_in_narration"}
+    assert result.metrics.per_case["short_credit"] == {"correct": 2, "incorrect": 0}
+    assert all(r.category == "UNEXPLAINED" for r in result.records if r.resolved_by == "agent")
 
 
 def test_agent_tool_loop_on_deduction_case(dataset: Path, tmp_path: Path) -> None:
