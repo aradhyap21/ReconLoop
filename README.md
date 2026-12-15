@@ -13,12 +13,15 @@ category, a one-sentence reason and the layer that decided it. Each run is
 scored against a ground-truth answer key, so the match rate is measured, not
 claimed.
 
-![ReconLoop dashboard](docs/images/dashboard.png)
+## Demo
 
-*The dashboard on seed 42, run without the agent: headline metrics, how each
-transaction was resolved, accuracy per outcome and per scenario, and the
-filterable exceptions table. The rules settle 96 % of rows with 100 %
-precision; the only misses are the two scenarios that need the agent.*
+![ReconLoop demo: a run in the terminal, then a tour of the dashboard](docs/images/demo.gif)
+
+*A 30-second tour: `reconloop --seed 42 --no-agent` runs and scores itself,
+then the dashboard shows the results, and the exceptions table is filtered by
+category and switched to agent-only rows. This run uses no API key, so the two
+agent-only scenarios show as misses. [Full-quality MP4](docs/videos/demo.mp4)
+· re-record with `make demo`.*
 
 ## How it works
 
@@ -69,6 +72,17 @@ cp .env.example .env    # set ANTHROPIC_API_KEY, or run: ant auth login
 ```bash
 make run                # or: reconloop --seed 42
 ```
+
+## Dashboard
+
+`make dashboard` opens the Streamlit dashboard on the latest output.
+
+![ReconLoop dashboard](docs/images/dashboard.png)
+
+*Seed 42, run without the agent: headline metrics, how each transaction was
+resolved, accuracy per outcome and per scenario, and the filterable exceptions
+table. The rules settle 96 % of rows with 100 % precision; the only misses are
+the two scenarios that need the agent.*
 
 ## Command line
 
@@ -137,6 +151,8 @@ tests/
 docs/
   architecture.md    how it works
   PRD.md             product requirements and results
+  images/, videos/   screenshot and demo (re-record with make demo)
+scripts/             record_demo.sh / .js: records the demo
 ```
 
 ## Development
