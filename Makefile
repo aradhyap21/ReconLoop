@@ -3,7 +3,7 @@
 PYTHON ?= python
 SEED   ?= 42
 
-.PHONY: help install run run-offline dashboard test coverage lint format typecheck check clean
+.PHONY: help install run run-offline dashboard demo test coverage lint format typecheck check clean
 
 help:  ## Show this help
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-12s %s\n", $$1, $$2}'
@@ -19,6 +19,9 @@ run-offline:  ## Run without calling Claude
 
 dashboard:  ## Open the Streamlit dashboard on the latest output
 	$(PYTHON) -m streamlit run src/reconloop/dashboard/app.py
+
+demo:  ## Re-record the README demo (needs Node.js + Playwright and ffmpeg)
+	./scripts/record_demo.sh
 
 test:  ## Run the test suite
 	$(PYTHON) -m pytest
