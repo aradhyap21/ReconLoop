@@ -15,8 +15,10 @@ claimed.
 
 ![ReconLoop dashboard](docs/images/dashboard.png)
 
-*Seed 42, run without the agent: the rules settle 96 % of rows with 100 %
-precision. The only misses are the two scenarios that need the agent.*
+*The dashboard on seed 42, run without the agent: headline metrics, how each
+transaction was resolved, accuracy per outcome and per scenario, and the
+filterable exceptions table. The rules settle 96 % of rows with 100 %
+precision; the only misses are the two scenarios that need the agent.*
 
 ## How it works
 
