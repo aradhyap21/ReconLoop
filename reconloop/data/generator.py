@@ -25,9 +25,9 @@ Data model
   attributed safely.
 * **Pending** — one batch created on the statement's last value date is not
   settled yet and has no bank credit.
-* **Agent case** — one single-row batch whose bank credit is short by exactly
-  the GST amount (tax deducted twice).  No deterministic rule closes it; the
-  agent layer is expected to match it as ``TAX_DEDUCTION``.
+* **Duplicated deduction** — one single-row batch whose bank credit is short
+  by exactly its GST amount (tax deducted twice).  The deduction pass closes
+  it as ``TAX_DEDUCTION``.
 * **Unexplained** — exactly one row with a non-null UTR that matches nothing.
 
 CLI usage::

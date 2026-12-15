@@ -38,20 +38,23 @@ class BatchResolution:
     Attributes:
         settlement_id: The batch identifier shared by all rows in the batch.
         bank_utr:      The UTR of the matched :class:`~data.loader.BankRow`.
-        pass_name:     Which pass produced the resolution — ``"exact"`` or
-                       ``"tolerance"``.
+        pass_name:     Which pass produced the resolution — ``"exact"``,
+                       ``"tolerance"`` or ``"deduction"``.
         rows:          Ordered list of ``entity_id`` strings belonging to
                        this batch.
         category:      Optional resolution category code, e.g. ``"ROUNDING"``
                        for the tolerance pass.  Defaults to ``None`` for the
                        exact pass (no special category needed).
+        note:          Optional detail for the rationale (the deduction pass
+                       names the duplicated fee or tax here).
     """
 
     settlement_id: str
     bank_utr: str
-    pass_name: Literal["exact", "tolerance"]
+    pass_name: Literal["exact", "tolerance", "deduction"]
     rows: list[str] = field(default_factory=list)
     category: str | None = None
+    note: str | None = None
 
 
 # ---------------------------------------------------------------------------

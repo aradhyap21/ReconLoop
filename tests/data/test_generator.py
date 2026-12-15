@@ -211,7 +211,7 @@ class TestProperty3BankStatementAmountInvariant:
     deducted by separate negative adjustment rows in period N+1 / N+2).
 
     Exceptions: rounding-drift batches differ by exactly 1–2 paise, and the
-    single agent-case batch is short by exactly its GST amount.
+    single duplicated-deduction batch is short by exactly its GST amount.
 
     Validates: Requirements 1.3
     """
@@ -276,7 +276,7 @@ class TestProperty3BankStatementAmountInvariant:
                 )
                 actual = bank_by_utr[utr]
                 # Rounding-drift batches differ by exactly 1–2 paise, and the
-                # single agent case is short by its GST amount.
+                # single duplicated-deduction batch is short by its GST amount.
                 if actual != expected:
                     gst = sum(int(r["tax"]) for r in batch)
                     assert abs(actual - expected) in (1, 2) or (

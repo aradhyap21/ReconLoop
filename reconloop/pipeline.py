@@ -2,7 +2,7 @@
 
 :func:`run_pipeline` runs every stage on a directory of input files::
 
-    load → exact → tolerance → refund tracer → state classifier → agent
+    load → exact → tolerance → deduction → refund tracer → state classifier → agent
          → write reconciliation_output.json → evaluate (metrics.json)
 
 ``ground_truth.json`` is opened only in the final evaluation step.  The
@@ -32,6 +32,7 @@ from reconloop.agent.tools import TOOL_REGISTRY
 from reconloop.data.loader import BankRow, SettlementRow, load_bank_statement, load_settlement_report
 from reconloop.eval.harness import MetricsReport, evaluate
 from reconloop.eval.output_writer import OutputRecord, write_output
+from reconloop.matcher.deduction import run_deduction_pass
 from reconloop.matcher.exact import BatchResolution, build_bank_index, run_exact_pass
 from reconloop.matcher.refund_tracer import RefundTraceResolution, run_refund_tracer
 from reconloop.matcher.state_classifier import (
@@ -178,10 +179,12 @@ def run_pipeline(
 
     records: dict[str, OutputRecord] = {}
 
-    # ---- exact + tolerance ---------------------------------------------
+    # ---- exact + tolerance + deduction ---------------------------------
     bank_index, duplicate_utrs = build_bank_index(bank_rows)
     exact_resolved, residual_ids, dup_entity_ids = run_exact_pass(batches, bank_index, duplicate_utrs)
     tol_resolved, residual_ids = run_tolerance_pass(residual_ids, batches, bank_index)
+    ded_resolved, residual_ids = run_deduction_pass(residual_ids, batches, bank_index)
+    batch_resolved = exact_resolved + tol_resolved + ded_resolved
 
     def record_batch(res: BatchResolution) -> None:
         paid = [rows_by_entity[e] for e in res.rows]
@@ -190,6 +193,12 @@ def run_pipeline(
         if res.pass_name == "exact":
             category = "EXACT_MATCH"
             rationale = f"EXACT_MATCH: batch net={net} paise equals bank credit={credit} paise (utr={res.bank_utr})"
+        elif res.pass_name == "deduction":
+            category = res.category or "FEE_DEDUCTION"
+            rationale = (
+                f"{category}: batch net={net} paise vs bank credit={credit} paise; "
+                f"shortfall={net - credit} paise = {res.note} (utr={res.bank_utr})"
+            )
         else:
             category = res.category or "ROUNDING"
             rationale = (
@@ -203,7 +212,7 @@ def run_pipeline(
                 resolved_by=res.pass_name,
             )
 
-    for res in exact_resolved + tol_resolved:
+    for res in batch_resolved:
         record_batch(res)
     for entity_id in dup_entity_ids:
         row = rows_by_entity[entity_id]
@@ -213,10 +222,11 @@ def run_pipeline(
             rationale=f"DATA_INSUFFICIENT: settlement_utr={row.settlement_utr} appears on more than one bank row",
             resolved_by="exact",
         )
-    logger.debug("exact=%d batches, tolerance=%d batches", len(exact_resolved), len(tol_resolved))
+    logger.debug("exact=%d, tolerance=%d, deduction=%d batches",
+                 len(exact_resolved), len(tol_resolved), len(ded_resolved))
 
     # ---- cross-period refund tracer ------------------------------------
-    consumed: set[str] = {res.bank_utr for res in exact_resolved + tol_resolved}
+    consumed: set[str] = {res.bank_utr for res in batch_resolved}
     carry: dict[str, list[SettlementRow]] = {}
     for sid, batch in batches.items():
         leftover = [r for r in batch if r.entity_id not in records]

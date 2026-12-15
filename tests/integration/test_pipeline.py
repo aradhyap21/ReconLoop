@@ -156,16 +156,18 @@ def test_full_pipeline_with_agent(dataset: Path, tmp_path: Path,
     assert "100% match rate" in caplog.text  # Requirement 7.4 warning
 
     # Every layer contributed
-    assert set(result.layer_counts) == {"exact", "tolerance", "refund_tracer",
+    assert set(result.layer_counts) == {"exact", "tolerance", "deduction", "refund_tracer",
                                         "state_classifier", "agent"}
     assert result.agent_status == "ran"
 
-    # The agent matched the GST case through a real tool call
+    # The duplicated-GST batch is closed by the deduction rule, not the agent
+    deduction = [r for r in records if r["resolved_by"] == "deduction"]
+    assert len(deduction) == 1 and deduction[0]["category"] == "TAX_DEDUCTION"
+
+    # Only the genuinely unexplained row reaches the agent, which keeps it UNEXPLAINED
     agent_records = [r for r in records if r["resolved_by"] == "agent"]
-    matched = [r for r in agent_records if r["resolution"] == "matched"]
-    assert len(matched) == 1 and matched[0]["category"] == "TAX_DEDUCTION"
-    assert result.agent_stats.tool_calls >= 1
-    assert (out / "agent_traces" / f"{matched[0]['entity_id']}.json").exists()
+    assert [r["category"] for r in agent_records] == ["UNEXPLAINED"]
+    assert (out / "agent_traces" / f"{agent_records[0]['entity_id']}.json").exists()
 
     summary = json.loads((out / "run_summary.json").read_text())
     assert summary["total_transactions"] == len(gt)
@@ -177,9 +179,32 @@ def test_pipeline_without_agent(dataset: Path, tmp_path: Path) -> None:
     result = pipeline.run_pipeline(dataset, tmp_path / "out", use_agent=False)
     assert result.agent_status == "disabled"
     assert result.metrics is not None
-    assert 0.98 < result.metrics.match_rate < 1.0
+    # The deduction rule closes the GST case, so no API key is needed for 100 %
+    assert result.metrics.match_rate == 1.0
     assert result.metrics.precision == 1.0
-    assert [c["actual"] for c in result.metrics.confusion_cases] == ["matched"]
+    assert result.metrics.confusion_cases == []
+    assert [r.category for r in result.records if r.resolved_by == "agent"] == ["UNEXPLAINED"]
+
+
+def test_agent_tool_loop_on_deduction_case(dataset: Path, tmp_path: Path) -> None:
+    """The agent can still explain a duplicated-GST row through a real tool call."""
+    from reconloop.data.loader import load_bank_statement, load_settlement_report
+
+    rows = load_settlement_report(dataset / "settlement_report.csv")
+    bank = load_bank_statement(dataset / "bank_statement.csv")
+    out = pipeline.run_pipeline(dataset, tmp_path / "out", use_agent=False, evaluate_output=False)
+    gst_id = next(r.entity_id for r in out.records if r.resolved_by == "deduction")
+    gst_row = next(r for r in rows if r.entity_id == gst_id)
+
+    client = FakeClient()
+    stats = AgentRunStats()
+    [result] = run_agent_layer([gst_row], bank, client, TOOL_REGISTRY,  # type: ignore[arg-type]
+                               stats, tmp_path / "traces")
+
+    assert result.resolution == "matched" and result.category == "TAX_DEDUCTION"
+    assert result.matched_bank_row == gst_row.settlement_utr
+    assert stats.tool_calls == 1
+    assert (tmp_path / "traces" / f"{gst_id}.json").exists()
 
 
 def test_every_record_has_required_fields_and_valid_values(dataset: Path, tmp_path: Path) -> None:

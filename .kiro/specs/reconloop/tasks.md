@@ -504,6 +504,13 @@ and/or design properties it satisfies.
     and `mypy --strict matcher/ agent/ eval/`.
   - Ensure all tests pass, ask the user if questions arise.
 
+- [x] 19. Deduction pass (`reconloop/matcher/deduction.py`)
+  - `run_deduction_pass()` after the tolerance pass: close a batch when the bank credit is
+    short by exactly one row's fee/tax or the batch's total fee/tax; ambiguous or negative
+    shortfalls stay residual; `resolved_by="deduction"`.
+  - Unit + property tests in `tests/matcher/test_deduction.py`.
+  - _Requirements: 2.7_
+
 ---
 
 ## Notes

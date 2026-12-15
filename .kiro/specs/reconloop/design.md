@@ -67,6 +67,7 @@ flowchart TD
 |---|---|---|---|---|
 | Exact Match | `matcher/exact.py` | DataSet | resolved batches | UTR-exact + amount-exact |
 | Tolerance Match | `matcher/tolerance.py` | residual batches | resolved batches | ±1–2 paise rounding drift |
+| Deduction | `matcher/deduction.py` | residual batches | resolved batches | shortfall = one duplicated fee or GST |
 | Refund Tracer | `matcher/refund_tracer.py` | residual batches | resolved rows | cross-period refunds (N+1, N+2) |
 | State Classifier | `matcher/state_classifier.py` | residual rows | classified rows | pending / disputed / data_insufficient |
 | Agent Layer | `agent/agent.py` | unresolved rows | final resolutions | everything else |
@@ -463,6 +464,7 @@ ReconLoop/
 │   ├── matcher/
 │   │   ├── exact.py              # Exact match pass
 │   │   ├── tolerance.py          # Tolerance match pass
+│   │   ├── deduction.py          # Duplicated fee / GST deduction pass
 │   │   ├── refund_tracer.py      # Cross-period refund tracer
 │   │   └── state_classifier.py   # Triage / state classifier
 │   ├── agent/
