@@ -172,7 +172,7 @@ Measured on seed 42 and a 200-seed sweep (`--no-agent`):
 
 | Metric | Target | Result |
 |---|---|---|
-| Rows closed before the agent | ≥ 85 % | 97.6–98.8 % over 200 seeds (7 rows per seed reach the agent: 4 typo/narration, 2 decoy, 1 no-match) |
+| Rows closed before the agent | ≥ 85 % | 95.4–97.6 % over 200 seeds (7 rows per seed reach the agent: 4 typo/narration, 2 decoy, 1 no-match) |
 | Precision on `matched` | ≥ 0.99 | 1.00 on all 200 seeds |
 | Overall match rate, no agent | — | 97.4–98.6 % over 200 seeds, precision 100 %. The only misses are the 4 agent-only matches per seed (UTR typo, UTR in narration) |
 | Overall match rate, with agent | ≥ 95 % | 100 % on all 200 seeds with a scripted client that follows the agent's rules; a live Claude run is still to be measured |
