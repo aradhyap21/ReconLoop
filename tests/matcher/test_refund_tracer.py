@@ -21,8 +21,8 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from hypothesis.strategies import composite
 
-from data.loader import BankRow, SettlementRow
-from matcher.refund_tracer import RefundTraceResolution, run_refund_tracer
+from reconloop.data.loader import BankRow, SettlementRow
+from reconloop.matcher.refund_tracer import RefundTraceResolution, run_refund_tracer
 
 
 # ---------------------------------------------------------------------------

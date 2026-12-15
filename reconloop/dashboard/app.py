@@ -7,7 +7,7 @@ exception table.  Reads ``reconciliation_output.json``, ``metrics.json`` and
 
 Run with::
 
-    streamlit run dashboard/app.py
+    streamlit run reconloop/dashboard/app.py
 """
 
 from __future__ import annotations

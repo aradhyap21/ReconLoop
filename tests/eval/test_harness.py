@@ -16,7 +16,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from eval.harness import MetricsReport, evaluate
+from reconloop.eval.harness import MetricsReport, evaluate
 
 # ---------------------------------------------------------------------------
 # Hypothesis strategies
@@ -584,7 +584,7 @@ def test_unit_empty_output_all_missing() -> None:
 
 def test_unit_canonical_label_mapping() -> None:
     """Output (resolution, category) pairs map onto the ground-truth vocabulary."""
-    from eval.harness import canonical_label
+    from reconloop.eval.harness import canonical_label
 
     assert canonical_label("matched", "ROUNDING") == "matched"
     assert canonical_label("pending", "PENDING_SETTLEMENT") == "pending"

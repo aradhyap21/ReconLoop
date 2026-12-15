@@ -170,9 +170,9 @@ ReconLoop is a settlement reconciliation agent built for the Razorpay AI Buildat
 1. THE ReconLoop codebase SHALL include type hints on every function signature and docstrings on every public function and class, and SHALL have zero bare-except clauses; all exception handlers SHALL name the exception type being caught.
 2. THE ReconLoop codebase SHALL load all secrets and configuration (including `ANTHROPIC_API_KEY`) exclusively from environment variables via python-dotenv; the `.env.example` file SHALL list every environment variable consumed by any module with a one-line comment describing its purpose; the `.env` file SHALL never be committed to version control.
 3. THE ReconLoop codebase SHALL include unit tests in `tests/` covering the Deterministic_Matcher, Refund_Tracer, State_Classifier, and Evaluation_Harness modules, and each test module SHALL achieve a minimum line coverage of 80% for the module under test, measurable by pytest-cov.
-4. THE ReconLoop codebase SHALL be organized according to the directory structure defined in the project specification, with modules in `data/`, `matcher/`, `agent/`, `eval/`, `dashboard/`, and `tests/`.
+4. THE ReconLoop codebase SHALL be organized as a single package `reconloop/` with sub-packages `data/`, `matcher/`, `agent/`, `eval/` and `dashboard/`, plus `pipeline.py` (stage orchestration) and `cli.py` (command line); tests SHALL live in `tests/`, mirroring the package layout.
 5. THE ReconLoop codebase SHALL include a `requirements.txt` listing all dependencies with pinned versions.
-6. THE ReconLoop codebase SHALL produce no mypy errors when run with `strict=True` on the `matcher/`, `agent/`, and `eval/` packages.
+6. THE ReconLoop codebase SHALL produce no mypy errors when run with `strict=True` on the `reconloop` package.
 
 ---
 

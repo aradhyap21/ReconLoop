@@ -32,8 +32,8 @@ from anthropic.types.beta import (
 )
 from dotenv import load_dotenv
 
-from agent.tools import TOOL_SCHEMAS, ToolRegistry
-from data.loader import BankRow, SettlementRow
+from reconloop.agent.tools import TOOL_SCHEMAS, ToolRegistry
+from reconloop.data.loader import BankRow, SettlementRow
 
 # ---------------------------------------------------------------------------
 # Environment / configuration

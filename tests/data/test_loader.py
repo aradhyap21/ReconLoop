@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from data.loader import (
+from reconloop.data.loader import (
     BankRow,
     GroundTruthEntry,
     SettlementRow,

@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from data.loader import BankRow, SettlementRow
+from reconloop.data.loader import BankRow, SettlementRow
 
 
 # ---------------------------------------------------------------------------

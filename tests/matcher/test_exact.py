@@ -16,8 +16,8 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from hypothesis.strategies import composite
 
-from data.loader import BankRow, SettlementRow
-from matcher.exact import BatchResolution, build_bank_index, run_exact_pass
+from reconloop.data.loader import BankRow, SettlementRow
+from reconloop.matcher.exact import BatchResolution, build_bank_index, run_exact_pass
 
 
 # ---------------------------------------------------------------------------

@@ -20,8 +20,8 @@ Design rules:
 
 from __future__ import annotations
 
-from data.loader import BankRow, SettlementRow
-from matcher.exact import BatchResolution, settled_payment_rows
+from reconloop.data.loader import BankRow, SettlementRow
+from reconloop.matcher.exact import BatchResolution, settled_payment_rows
 
 
 # ---------------------------------------------------------------------------

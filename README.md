@@ -36,11 +36,11 @@ cp .env.example .env    # then set ANTHROPIC_API_KEY (or run: ant auth login)
 ```
 
 ```bash
-python main.py --seed 42
+python -m reconloop --seed 42        # or: python main.py --seed 42
 ```
 
 ```bash
-streamlit run dashboard/app.py
+streamlit run reconloop/dashboard/app.py
 ```
 
 Without credentials, or with `--no-agent`, the pipeline still runs. The rows that would go
@@ -78,6 +78,27 @@ only the agent can explain (a batch where GST was deducted twice) is the single 
 - `run_summary.json`: rows per layer, agent calls, tool calls and tokens, and elapsed time.
 - `agent_traces/<entity_id>.json`: the full agent conversation for each case.
 
+## Project layout
+
+```
+reconloop/              the package
+  cli.py                command line (python -m reconloop)
+  pipeline.py           run_pipeline(): wires the stages together
+  types.py              shared literal types
+  data/                 generator.py, loader.py
+  matcher/              exact.py, tolerance.py, refund_tracer.py, state_classifier.py
+  agent/                agent.py (Claude loop), tools.py
+  eval/                 output_writer.py, harness.py
+  dashboard/            app.py (Streamlit)
+tests/                  mirrors reconloop/, plus integration/
+docs/PRD.md             product requirements
+.kiro/specs/reconloop/  requirements, design, tasks
+data/generated/         generated inputs (gitignored)
+output/                 pipeline outputs (gitignored)
+```
+
+`pip install -e .` also installs a `reconloop` command.
+
 ## Development
 
 ```bash
@@ -85,11 +106,11 @@ python -m pytest
 ```
 
 ```bash
-mypy --strict matcher/ agent/ eval/
+mypy --strict reconloop
 ```
 
 ```bash
-python -m pytest --cov=matcher --cov=agent --cov=eval --cov=data --cov=dashboard --cov-report=term-missing
+python -m pytest --cov=reconloop --cov-report=term-missing
 ```
 
 Specs: `.kiro/specs/reconloop/` (requirements, design, tasks). Product requirements: `docs/PRD.md`.

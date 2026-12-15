@@ -18,7 +18,7 @@ from pathlib import Path
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from data.generator import generate
+from reconloop.data.generator import generate
 
 # ---------------------------------------------------------------------------
 # Required column names for settlement_report.csv
