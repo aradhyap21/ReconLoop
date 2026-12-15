@@ -114,3 +114,48 @@ def test_full_render_metrics_filter_and_toggle(tmp_path: Path, monkeypatch: pyte
     assert not at.info
     exception_table = at.dataframe[-1].value
     assert list(exception_table["entity_id"]) == ["pay_3", "pay_4"]
+
+
+# ---- per-scenario results ---------------------------------------------------
+
+PER_CASE = {
+    "short_credit": {"correct": 2, "incorrect": 0},
+    "exact": {"correct": 140, "incorrect": 0},
+    "utr_typo": {"correct": 1, "incorrect": 1},
+    "mystery": {"correct": 0, "incorrect": 0},
+}
+
+
+def test_scenario_table_order_labels_and_accuracy() -> None:
+    rows = app.scenario_table({"per_case": PER_CASE})
+    assert [r["scenario"] for r in rows] == [
+        "Exact match", "UTR typo", "Short credit (decoy)", "mystery"]
+    assert rows[0] == {"scenario": "Exact match", "handled_by": "Rules",
+                       "correct": 140, "incorrect": 0, "accuracy": 100.0}
+    assert rows[1]["handled_by"] == "Agent" and rows[1]["accuracy"] == 50.0
+    assert rows[3]["handled_by"] == "—" and rows[3]["accuracy"] is None
+
+
+def test_scenario_table_empty_and_agent_summary() -> None:
+    assert app.scenario_table(METRICS) == []
+    assert app.agent_scenario_summary([]) is None
+    rows = app.scenario_table({"per_case": PER_CASE})
+    assert app.agent_scenario_summary(rows) == "Agent-only scenarios: 3 of 4 rows correct"
+
+
+def test_render_shows_scenario_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write(tmp_path, metrics={**METRICS, "per_case": PER_CASE})
+    at = _run(tmp_path, monkeypatch)
+    assert not at.exception
+    assert "Accuracy by scenario" in [h.value for h in at.subheader]
+    assert "Agent-only scenarios: 3 of 4 rows correct" in [c.value for c in at.caption]
+    tables = [d.value for d in at.dataframe]
+    scenario_df = next(t for t in tables if "scenario" in t.columns)
+    assert list(scenario_df["handled_by"]) == ["Rules", "Agent", "Agent", "—"]
+
+
+def test_render_without_scenario_tags_explains(tmp_path: Path,
+                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    _write(tmp_path)
+    at = _run(tmp_path, monkeypatch)
+    assert any("no scenario tags" in c.value for c in at.caption)

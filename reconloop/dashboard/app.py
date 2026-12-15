@@ -84,6 +84,61 @@ def category_counts(records: list[dict[str, Any]]) -> dict[str, int]:
     return {c: n for c, n in counts.items() if n}
 
 
+# Ground-truth ``case`` tag -> (display name, layer meant to resolve it), in display order.
+# (A comment, not a docstring: Streamlit "magic" would render a bare string literal.)
+SCENARIOS: dict[str, tuple[str, str]] = {
+    "exact": ("Exact match", "Rules"),
+    "rounding": ("Rounding drift (1–2 paise)", "Rules"),
+    "duplicate_gst": ("GST deducted twice", "Rules"),
+    "cross_period_refund": ("Cross-period refund", "Rules"),
+    "pending": ("Not yet settled", "Rules"),
+    "disputed": ("Open dispute", "Rules"),
+    "null_utr": ("Missing UTR", "Rules"),
+    "truncated_utr": ("Truncated UTR", "Rules"),
+    "utr_typo": ("UTR typo", "Agent"),
+    "utr_in_narration": ("UTR only in narration", "Agent"),
+    "short_credit": ("Short credit (decoy)", "Agent"),
+    "no_bank_match": ("No bank match", "Agent"),
+}
+
+SCENARIO_COLUMNS = ["scenario", "handled_by", "correct", "incorrect", "accuracy"]
+
+
+def scenario_table(metrics: dict[str, Any]) -> list[dict[str, Any]]:
+    """Per-scenario results from ``metrics["per_case"]``.
+
+    Known scenarios come first, in :data:`SCENARIOS` order; unknown tags follow
+    alphabetically with ``handled_by="—"``.  ``accuracy`` is a percentage
+    (0–100) or ``None`` when the scenario has no rows.
+    """
+    per_case: dict[str, dict[str, int]] = metrics.get("per_case") or {}
+    order = [c for c in SCENARIOS if c in per_case] + sorted(set(per_case) - set(SCENARIOS))
+    rows = []
+    for case in order:
+        counts = per_case[case]
+        correct, incorrect = counts.get("correct", 0), counts.get("incorrect", 0)
+        total = correct + incorrect
+        name, layer = SCENARIOS.get(case, (case, "—"))
+        rows.append({
+            "scenario": name,
+            "handled_by": layer,
+            "correct": correct,
+            "incorrect": incorrect,
+            "accuracy": round(100 * correct / total, 1) if total else None,
+        })
+    return rows
+
+
+def agent_scenario_summary(rows: list[dict[str, Any]]) -> str | None:
+    """One-line summary of the agent-only scenarios, or ``None`` if there are none."""
+    agent_rows = [r for r in rows if r["handled_by"] == "Agent"]
+    if not agent_rows:
+        return None
+    correct = sum(r["correct"] for r in agent_rows)
+    total = correct + sum(r["incorrect"] for r in agent_rows)
+    return f"Agent-only scenarios: {correct} of {total} rows correct"
+
+
 def accuracy_table(metrics: dict[str, Any]) -> list[dict[str, Any]]:
     """Per ground-truth category: correct, incorrect, accuracy."""
     rows = []
@@ -175,6 +230,32 @@ def render() -> None:
             st.markdown(f"**Confusion cases:** {len(confusion)}")
             if confusion:
                 st.dataframe(pd.DataFrame(confusion), hide_index=True, use_container_width=True)
+
+    # ---- per-scenario results ------------------------------------------
+    if metrics:
+        st.subheader("Accuracy by scenario")
+        scenarios = scenario_table(metrics)
+        if scenarios:
+            summary_line = agent_scenario_summary(scenarios)
+            if summary_line:
+                st.caption(summary_line)
+            st.dataframe(
+                pd.DataFrame(scenarios, columns=SCENARIO_COLUMNS),
+                hide_index=True,
+                use_container_width=True,
+                height=35 * (len(scenarios) + 1) + 3,  # show every scenario, no inner scroll
+                column_config={
+                    "scenario": st.column_config.TextColumn("Scenario"),
+                    "handled_by": st.column_config.TextColumn("Handled by"),
+                    "correct": st.column_config.NumberColumn("Correct"),
+                    "incorrect": st.column_config.NumberColumn("Incorrect"),
+                    "accuracy": st.column_config.ProgressColumn(
+                        "Accuracy", format="%.1f%%", min_value=0, max_value=100),
+                },
+            )
+        else:
+            st.caption("Ground truth has no scenario tags. Regenerate the data to see "
+                       "per-scenario results.")
 
     # ---- exception table -------------------------------------------------
     if not records:
