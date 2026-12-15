@@ -163,6 +163,7 @@ All open questions from the draft were settled while finishing v1.
 | Q7 | Agent hints | The agent sees the raw row, ±3-day/±2 % candidates and its three tools — no ground-truth-derived hints. |
 | Q8 | Test suite never run end-to-end | 241 tests pass; `mypy --strict` clean; every module ≥ 91 % coverage. |
 | Q9 | Holiday calendar | `HOLIDAYS_JSON` (JSON array of ISO dates) — empty by default. |
+| — | Harder agent cases | Added three scenarios the rules can't close: a one-character UTR typo and a UTR found only in the narration (both `matched`, category `REFERENCE_MISMATCH`), and a short-credit decoy with the right UTR but an unexplained gap (`unexplained`, tests that the agent won't force a match). Ground truth carries a `case` tag and `metrics.json` reports `per_case` accuracy. The agent now sees batch totals and narration, and a match is accepted only with a category that explains the amount. |
 | — | Duplicated deductions | A deduction pass (after tolerance) closes batches whose credit is short by exactly one fee or GST amount, as `FEE_DEDUCTION` / `TAX_DEDUCTION`. Ambiguous shortfalls stay open. The synthetic GST-twice batch no longer needs the agent, so the pipeline scores 100 % without an API key. |
 
 ## 8. Results (v1)
@@ -171,11 +172,11 @@ Measured on seed 42 and a 200-seed sweep (`--no-agent`):
 
 | Metric | Target | Result |
 |---|---|---|
-| Rows closed before the agent | ≥ 85 % | 99.4 % on seed 42 (1 of 178 rows reaches the agent) |
+| Rows closed before the agent | ≥ 85 % | 95.4–97.6 % over 200 seeds (7 rows per seed reach the agent: 4 typo/narration, 2 decoy, 1 no-match) |
 | Precision on `matched` | ≥ 0.99 | 1.00 on all 200 seeds |
-| Overall match rate, no agent | — | 100 % on all 200 seeds (deduction pass closes the GST case; the unexplained row is correctly `UNEXPLAINED`) |
-| Overall match rate, with agent | ≥ 95 % | 100 % in the integration test with a scripted client (the harness's "likely bug" warning fires, as the spec requires) |
-| "100 % is likely a bug" warning | — | Now fires on every synthetic run, because the rules solve every planted case. Harder synthetic cases (or real data) are needed to keep that check meaningful. |
+| Overall match rate, no agent | — | 97.4–98.6 % over 200 seeds, precision 100 %. The only misses are the 4 agent-only matches per seed (UTR typo, UTR in narration) |
+| Overall match rate, with agent | ≥ 95 % | 100 % on all 200 seeds with a scripted client that follows the agent's rules; a live Claude run is still to be measured |
+| "100 % is likely a bug" warning | — | No longer fires on rule-only runs; it fires only when the agent also solves every case |
 | Rows left `unresolved` | 0 | 0 |
 | Runtime (no agent) | < 2 min | ~0.1 s |
 
@@ -185,7 +186,7 @@ Not yet measured: a live run against the Claude API. That needs an `ANTHROPIC_AP
 
 | Resolution | Categories | Decided by |
 |---|---|---|
-| `matched` | `EXACT_MATCH`, `ROUNDING`, `CROSS_PERIOD_REFUND`, `FEE_DEDUCTION`, `TAX_DEDUCTION`, `PARTIAL_PAYMENT` | exact, tolerance, refund_tracer, agent (confidence ≥ 0.7) |
+| `matched` | `EXACT_MATCH`, `ROUNDING`, `CROSS_PERIOD_REFUND`, `FEE_DEDUCTION`, `TAX_DEDUCTION`, `REFERENCE_MISMATCH` | exact, tolerance, refund_tracer, agent (confidence ≥ 0.7) |
 | `pending` | `PENDING_SETTLEMENT` | state_classifier |
-| `exception` | `DISPUTED`, `DATA_INSUFFICIENT`, `UNEXPLAINED` | state_classifier, agent |
+| `exception` | `DISPUTED`, `DATA_INSUFFICIENT`, `PARTIAL_PAYMENT`, `UNEXPLAINED` | state_classifier, agent |
 | `unresolved` | `UNEXPLAINED` | output-writer fallback only (target: never happens) |

@@ -616,3 +616,25 @@ def test_unit_matched_with_wrong_utr_is_false_positive() -> None:
     assert report.confusion_cases == [
         {"entity_id": "pay_2", "predicted": "matched (wrong UTR)", "actual": "matched"}
     ]
+
+
+def test_unit_per_case_breakdown() -> None:
+    """Ground-truth ``case`` tags produce a per-scenario breakdown."""
+    gt = {
+        "pay_1": {"resolution": "matched", "bank_utr": "UTR1", "case": "utr_typo"},
+        "pay_2": {"resolution": "matched", "bank_utr": "UTR1", "case": "utr_typo"},
+        "pay_3": {"resolution": "unexplained", "bank_utr": None, "case": "short_credit"},
+        "pay_4": _make_gt_entry("pending"),  # untagged: not in per_case
+    }
+    output = [
+        _make_output_record("pay_1", "matched", matched_bank_row="UTR1"),
+        _make_output_record("pay_2", "exception"),
+        _make_output_record("pay_3", "exception", category="PARTIAL_PAYMENT"),
+        _make_output_record("pay_4", "pending"),
+    ]
+    report, metrics_json = _run_evaluate(gt, output)
+    assert report.per_case == {
+        "short_credit": {"correct": 1, "incorrect": 0},
+        "utr_typo": {"correct": 1, "incorrect": 1},
+    }
+    assert metrics_json["per_case"] == report.per_case
