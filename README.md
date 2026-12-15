@@ -3,6 +3,7 @@
 [![CI](https://github.com/aradhyap21/ReconLoop/actions/workflows/ci.yml/badge.svg)](https://github.com/aradhyap21/ReconLoop/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
 ![Typed](https://img.shields.io/badge/mypy-strict-blue)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **Settlement reconciliation agent for Razorpay-style payment data.**
 ReconLoop matches every transaction in a settlement report to the bank
@@ -152,3 +153,7 @@ make format             # ruff format + autofix
 
 The test suite has 266 tests, including Hypothesis property tests, with 95 %
 coverage. CI runs on Python 3.11 and 3.13 for every push and pull request.
+
+## License
+
+[MIT](LICENSE)
