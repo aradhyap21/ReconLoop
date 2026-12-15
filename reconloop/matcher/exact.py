@@ -23,7 +23,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Literal
 
-from data.loader import BankRow, SettlementRow
+from reconloop.data.loader import BankRow, SettlementRow
 
 
 # ---------------------------------------------------------------------------

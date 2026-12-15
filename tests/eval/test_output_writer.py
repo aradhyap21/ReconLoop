@@ -15,7 +15,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from eval.output_writer import OutputRecord, write_output
+from reconloop.eval.output_writer import OutputRecord, write_output
 
 # ---------------------------------------------------------------------------
 # Hypothesis strategies

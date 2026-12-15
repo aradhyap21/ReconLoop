@@ -17,13 +17,13 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from data.loader import SettlementRow
-from matcher.state_classifier import (
+from reconloop.data.loader import SettlementRow
+from reconloop.matcher.state_classifier import (
     ClassifiedRow,
     _compute_window_deadline,
     run_state_classifier,
 )
-from shared.types import CategoryCode
+from reconloop.types import CategoryCode
 
 # ---------------------------------------------------------------------------
 # Shared helpers / strategies
@@ -754,56 +754,56 @@ class TestMultipleEntitiesInBatch:
 
 
 # ===========================================================================
-# Unit tests for _load_holidays_from_env (CLI helper) — coverage for lines 357-382
+# Unit tests for load_holidays_from_env (CLI helper) — coverage for lines 357-382
 # ===========================================================================
 
 
 class TestLoadHolidaysFromEnv:
-    """Unit tests for the _load_holidays_from_env helper."""
+    """Unit tests for the load_holidays_from_env helper."""
 
     def test_empty_env_returns_empty_set(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """HOLIDAYS_JSON not set → empty set returned."""
-        from matcher.state_classifier import _load_holidays_from_env
+        from reconloop.matcher.state_classifier import load_holidays_from_env
         monkeypatch.delenv("HOLIDAYS_JSON", raising=False)
-        result = _load_holidays_from_env()
+        result = load_holidays_from_env()
         assert result == set()
 
     def test_valid_json_array(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Valid JSON array of ISO date strings → set of date objects."""
-        from matcher.state_classifier import _load_holidays_from_env
+        from reconloop.matcher.state_classifier import load_holidays_from_env
         monkeypatch.setenv("HOLIDAYS_JSON", '["2024-01-26", "2024-08-15"]')
-        result = _load_holidays_from_env()
+        result = load_holidays_from_env()
         assert date(2024, 1, 26) in result
         assert date(2024, 8, 15) in result
         assert len(result) == 2
 
     def test_invalid_json_raises_value_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Invalid JSON → ValueError."""
-        from matcher.state_classifier import _load_holidays_from_env
+        from reconloop.matcher.state_classifier import load_holidays_from_env
         monkeypatch.setenv("HOLIDAYS_JSON", "not valid json {")
         with pytest.raises(ValueError, match="not valid JSON"):
-            _load_holidays_from_env()
+            load_holidays_from_env()
 
     def test_json_not_a_list_raises_value_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """JSON object (not array) → ValueError."""
-        from matcher.state_classifier import _load_holidays_from_env
+        from reconloop.matcher.state_classifier import load_holidays_from_env
         monkeypatch.setenv("HOLIDAYS_JSON", '{"date": "2024-01-01"}')
         with pytest.raises(ValueError, match="must be a JSON array"):
-            _load_holidays_from_env()
+            load_holidays_from_env()
 
     def test_non_string_entry_raises_value_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """JSON array with a non-string entry → ValueError."""
-        from matcher.state_classifier import _load_holidays_from_env
+        from reconloop.matcher.state_classifier import load_holidays_from_env
         monkeypatch.setenv("HOLIDAYS_JSON", '[123, "2024-01-01"]')
         with pytest.raises(ValueError, match="must be ISO date strings"):
-            _load_holidays_from_env()
+            load_holidays_from_env()
 
     def test_bad_date_string_raises_value_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Array entry that is a string but not a valid date → ValueError."""
-        from matcher.state_classifier import _load_holidays_from_env
+        from reconloop.matcher.state_classifier import load_holidays_from_env
         monkeypatch.setenv("HOLIDAYS_JSON", '["not-a-date"]')
         with pytest.raises(ValueError, match="not a valid ISO date"):
-            _load_holidays_from_env()
+            load_holidays_from_env()
 
 
 class TestMissingEntityId:

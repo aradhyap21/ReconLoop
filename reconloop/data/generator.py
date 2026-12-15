@@ -32,7 +32,7 @@ Data model
 
 CLI usage::
 
-    python -m data.generator --seed 42 --output-dir data/generated
+    python -m reconloop.data.generator --seed 42 --output-dir data/generated
 """
 
 from __future__ import annotations

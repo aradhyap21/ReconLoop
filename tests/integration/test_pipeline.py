@@ -1,4 +1,4 @@
-"""End-to-end tests for the ReconLoop pipeline (main.py).
+"""End-to-end tests for the ReconLoop pipeline (reconloop.pipeline / reconloop.cli).
 
 The agent layer runs for real against a scripted fake Anthropic client, so the
 whole loop (request → tool call → tool result → final JSON) is exercised
@@ -16,11 +16,11 @@ from typing import Any
 
 import pytest
 
-import main as pipeline
-from agent.agent import AgentRunStats, run_agent_layer
-from agent.tools import TOOL_REGISTRY
-from data.generator import generate
-from data.loader import BankRow, SettlementRow
+from reconloop import cli, pipeline
+from reconloop.agent.agent import AgentRunStats, run_agent_layer
+from reconloop.agent.tools import TOOL_REGISTRY
+from reconloop.data.generator import generate
+from reconloop.data.loader import BankRow, SettlementRow
 
 SEED = 42
 
@@ -229,7 +229,7 @@ def test_as_of_override_changes_pending(dataset: Path, tmp_path: Path) -> None:
 
 def test_cli_success_and_failure(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     data_dir, out_dir = tmp_path / "d", tmp_path / "o"
-    code = pipeline.main(["--seed", "7", "--data-dir", str(data_dir),
+    code = cli.main(["--seed", "7", "--data-dir", str(data_dir),
                           "--output-dir", str(out_dir), "--no-agent", "--log-level", "WARNING"])
     assert code == 0
     assert (out_dir / "reconciliation_output.json").exists()
@@ -237,7 +237,7 @@ def test_cli_success_and_failure(tmp_path: Path, capsys: pytest.CaptureFixture[s
 
     empty = tmp_path / "empty"
     empty.mkdir()
-    assert pipeline.main(["--skip-generate", "--data-dir", str(empty),
+    assert cli.main(["--skip-generate", "--data-dir", str(empty),
                           "--output-dir", str(out_dir), "--log-level", "ERROR"]) == 1
 
 
@@ -246,3 +246,18 @@ def test_week_index_is_monday_based() -> None:
 
     assert pipeline.week_index(date(2024, 1, 1)) == pipeline.week_index(date(2024, 1, 7))
     assert pipeline.week_index(date(2024, 1, 8)) == pipeline.week_index(date(2024, 1, 1)) + 1
+
+
+def test_python_m_reconloop_entry_point(tmp_path: Path) -> None:
+    """``python -m reconloop`` runs the CLI."""
+    import subprocess
+    import sys
+
+    repo = Path(__file__).resolve().parents[2]
+    proc = subprocess.run(
+        [sys.executable, "-m", "reconloop", "--seed", "3", "--no-agent", "--log-level", "ERROR",
+         "--data-dir", str(tmp_path / "d"), "--output-dir", str(tmp_path / "o")],
+        cwd=repo, capture_output=True, text=True, timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert (tmp_path / "o" / "metrics.json").exists()

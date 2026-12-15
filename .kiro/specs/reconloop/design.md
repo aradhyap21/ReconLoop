@@ -451,35 +451,41 @@ ResolvedBy = Literal["exact", "tolerance", "refund_tracer", "state_classifier", 
 
 ```
 ReconLoop/
-├── data/
-│   ├── generator.py          # Synthetic data generation
-│   ├── loader.py             # Typed CSV/JSON parsers
-│   └── generated/            # Output dir for generated files (gitignored)
-├── matcher/
-│   ├── exact.py              # Exact match pass
-│   ├── tolerance.py          # Tolerance match pass
-│   ├── refund_tracer.py      # Cross-period refund tracer
-│   └── state_classifier.py  # Triage / state classifier
-├── agent/
-│   ├── agent.py              # Agent reasoning loop
-│   └── tools.py              # Callable tool definitions
-├── eval/
-│   ├── output_writer.py      # reconciliation_output.json writer
-│   └── harness.py            # Evaluation harness → metrics.json
-├── dashboard/
-│   └── app.py                # Streamlit dashboard
-├── tests/
-│   ├── test_exact.py
-│   ├── test_tolerance.py
-│   ├── test_refund_tracer.py
-│   ├── test_state_classifier.py
-│   ├── test_loader.py
-│   └── test_harness.py
-├── main.py                   # Pipeline entry point
+├── reconloop/                    # the single installable package
+│   ├── __init__.py
+│   ├── __main__.py               # python -m reconloop
+│   ├── cli.py                    # argument parsing, logging, exit codes
+│   ├── pipeline.py               # run_pipeline(): wires every stage together
+│   ├── types.py                  # ResolutionStatus, CategoryCode, ResolvedBy
+│   ├── data/
+│   │   ├── generator.py          # Synthetic data generation
+│   │   └── loader.py             # Typed CSV/JSON parsers
+│   ├── matcher/
+│   │   ├── exact.py              # Exact match pass
+│   │   ├── tolerance.py          # Tolerance match pass
+│   │   ├── refund_tracer.py      # Cross-period refund tracer
+│   │   └── state_classifier.py   # Triage / state classifier
+│   ├── agent/
+│   │   ├── agent.py              # Agent reasoning loop
+│   │   └── tools.py              # Callable tool definitions
+│   ├── eval/
+│   │   ├── output_writer.py      # reconciliation_output.json writer
+│   │   └── harness.py            # Evaluation harness → metrics.json
+│   └── dashboard/
+│       └── app.py                # Streamlit dashboard
+├── tests/                        # mirrors reconloop/
+│   ├── data/  matcher/  agent/  eval/  dashboard/
+│   └── integration/test_pipeline.py
+├── docs/PRD.md
+├── data/generated/               # generated inputs (gitignored)
+├── output/                       # pipeline outputs (gitignored)
+├── main.py                       # shim: same as python -m reconloop
 ├── .env.example
 ├── requirements.txt
 └── pyproject.toml
 ```
+
+Module paths elsewhere in this document (e.g. `matcher/exact.py`) are relative to `reconloop/`.
 
 ---
 

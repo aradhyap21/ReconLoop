@@ -44,15 +44,15 @@ def _make_api_status_error(status_code: int = 503) -> anthropic.APIStatusError:
         body={},
     )
 
-from agent.agent import (
+from reconloop.agent.agent import (
     AgentResolution,
     _build_candidates,
     _parse_agent_response,
     _unexplained_fallback,
     run_agent_layer,
 )
-from agent.tools import compute_variance, lookup_dispute, lookup_order
-from data.loader import BankRow, SettlementRow
+from reconloop.agent.tools import compute_variance, lookup_dispute, lookup_order
+from reconloop.data.loader import BankRow, SettlementRow
 
 # ---------------------------------------------------------------------------
 # Helpers / Strategies
@@ -828,7 +828,7 @@ class TestAgentRuntimeBehaviour:
         return response
 
     def test_model_from_env_and_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from agent.agent import DEFAULT_MODEL, agent_effort, agent_model
+        from reconloop.agent.agent import DEFAULT_MODEL, agent_effort, agent_model
 
         monkeypatch.delenv("RECONLOOP_MODEL", raising=False)
         monkeypatch.delenv("RECONLOOP_EFFORT", raising=False)
@@ -864,7 +864,7 @@ class TestAgentRuntimeBehaviour:
         assert result.rationale == "Agent declined to answer"
 
     def test_stats_and_trace_written(self, tmp_path: Any) -> None:
-        from agent.agent import AgentRunStats
+        from reconloop.agent.agent import AgentRunStats
 
         client = MagicMock(spec=anthropic.Anthropic)
         tool_response = _make_mock_tool_response()
@@ -917,7 +917,7 @@ class TestParseValidation:
         assert r.resolution == "exception" and r.matched_bank_row is None
 
     def test_make_client_uses_30s_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from agent.agent import TIMEOUT_SECONDS, make_client
+        from reconloop.agent.agent import TIMEOUT_SECONDS, make_client
 
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
         client = make_client()

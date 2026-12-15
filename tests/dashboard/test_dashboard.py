@@ -1,4 +1,4 @@
-"""Tests for dashboard/app.py (helpers directly, rendering via Streamlit AppTest)."""
+"""Tests for reconloop/dashboard/app.py (helpers directly, rendering via Streamlit AppTest)."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ from typing import Any
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from dashboard import app
+from reconloop.dashboard import app
 
-APP_PATH = str(Path(__file__).resolve().parent.parent / "dashboard" / "app.py")
+APP_PATH = str(Path(__file__).resolve().parents[2] / "reconloop" / "dashboard" / "app.py")
 
 RECORDS: list[dict[str, Any]] = [
     {"entity_id": "pay_1", "resolution": "matched", "matched_bank_row": "UTR1", "confidence": 1.0,

@@ -29,7 +29,7 @@ from collections.abc import Collection
 from datetime import date, datetime, timedelta
 from typing import Literal
 
-from data.loader import SettlementRow
+from reconloop.data.loader import SettlementRow
 
 logger = logging.getLogger(__name__)
 
@@ -370,7 +370,7 @@ def run_state_classifier(
 # ---------------------------------------------------------------------------
 
 
-def _load_holidays_from_env() -> set[date]:
+def load_holidays_from_env() -> set[date]:
     """Load the public holiday set from the ``HOLIDAYS_JSON`` environment variable.
 
     Expects a JSON array of ISO date strings (``"YYYY-MM-DD"``).  Returns an

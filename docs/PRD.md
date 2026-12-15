@@ -27,7 +27,7 @@ Merchants on Razorpay get one bank credit per settlement batch. Finance teams th
 | G2 | **Matches can be trusted.** A false "matched" is the costliest error, because it hides real money gaps. | User | Precision on `matched` ≥ 0.99 on the reference dataset |
 | G3 | **Rules first, AI only for the leftovers.** | Business (cost) | ≥ 85% of rows closed before the agent layer; agent called on ≤ 15% of rows |
 | G4 | **Honest, auditable accuracy.** | Business (trust / judging) | Harness reports match rate, precision, recall, per-category breakdown and every confusion case; it never reads ground truth during matching |
-| G5 | **Fast to demo and reproduce.** | Business (judging) | One command (`python main.py --seed 42`) produces identical output on any machine in < 2 min (excluding API latency) |
+| G5 | **Fast to demo and reproduce.** | Business (judging) | One command (`python -m reconloop --seed 42`) produces identical output on any machine in < 2 min (excluding API latency) |
 
 ---
 
@@ -93,7 +93,7 @@ Status key: ✅ built and tested
 | P0-6 | **Agent reasoning layer** for the leftover rows only | ✅ | Tools: `lookup_order`, `lookup_dispute`, `compute_variance`; ≤10 tool calls per case; confidence < 0.7 ⇒ forced `exception`; API failure ⇒ `UNEXPLAINED`/0.0; key read only from env | Req 5, P12–P16 |
 | P0-7 | **Unified output file** | ✅ | One record per transaction with 7 fields; deterministic layers ⇒ confidence 1.0; any row still unassigned ⇒ `unresolved`/`UNEXPLAINED` | Req 6, P17–P18 |
 | P0-8 | **Evaluation harness** | ✅ | `metrics.json` with match_rate, precision, recall, per_category, confusion_cases; warns on 100% match rate; missing rows count as `predicted="missing"` | Req 7, P19–P20 |
-| P0-9 | **One-command pipeline entry point** (`main.py`) | ✅ | `--seed`, `--data-dir`, `--output-dir`; runs generate → load → 5 resolution passes → write → evaluate; exit 0 on success, non-zero with traceback on fatal error | Task 16.1 |
+| P0-9 | **One-command pipeline entry point** (`python -m reconloop`) | ✅ | `--seed`, `--data-dir`, `--output-dir`; runs generate → load → 5 resolution passes → write → evaluate; exit 0 on success, non-zero with traceback on fatal error | Task 16.1 |
 | P0-10 | **End-to-end integration test** | ✅ | Seed 42 + mocked Claude client ⇒ correct record count, valid `metrics.json`, match_rate > 0 | Task 16.2 |
 | P0-11 | **Ground-truth isolation** | ✅ | `ground_truth.json` opened only in the eval phase; integration test asserts it isn't read during matching | Req 7.6 |
 
@@ -102,7 +102,7 @@ Status key: ✅ built and tested
 | ID | Requirement | Status | Acceptance criteria (summary) | Spec ref |
 |---|---|---|---|---|
 | P1-1 | **Streamlit dashboard** | ✅ | Metric tiles (total, match rate, precision, recall); per-category chart; exception table filterable by category with "No exceptions in this category" when empty; Agent-Only toggle; clear messages when an input file is missing or malformed | Req 8, Task 15 |
-| P1-2 | **Quality gates**: `mypy --strict` clean on `matcher/ agent/ eval/`; ≥80% line coverage per module | ✅ | Both commands exit 0 in CI | Req 9.3, 9.6, Task 17 |
+| P1-2 | **Quality gates**: `mypy --strict` clean on the `reconloop` package; ≥80% line coverage per module | ✅ | Both commands exit 0 in CI | Req 9.3, 9.6, Task 17 |
 | P1-3 | **Run cost & latency summary**: agent calls, tool calls, tokens and wall-clock time printed and saved to `run_summary.json` | ✅ | Pipeline prints `agent_cases`, `tool_calls`, `input/output tokens`, `elapsed_s` | Proposed — supports G3/G5 |
 | P1-4 | **Agent transcript per case**: tool calls and model reasoning saved to `agent_traces/<entity_id>.json`, linked from the dashboard row | ✅ | Every `resolved_by=agent` row has a trace file | Proposed — supports Persona B |
 

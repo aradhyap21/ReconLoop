@@ -8,8 +8,11 @@ version = "1.0.0"
 description = "Settlement reconciliation agent: deterministic matching plus a Claude reasoning layer"
 requires-python = ">=3.11"
 
-[tool.setuptools]
-packages = ["shared", "data", "matcher", "agent", "eval", "dashboard"]
+[project.scripts]
+reconloop = "reconloop.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["reconloop*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -31,7 +34,7 @@ warn_unused_configs = true
 show_error_codes = true
 
 [[tool.mypy.overrides]]
-module = ["matcher.*", "agent.*", "eval.*"]
+module = ["reconloop.*"]
 strict = true
 
 [[tool.mypy.overrides]]
