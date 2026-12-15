@@ -1,2 +1,7 @@
 [browser]
 gatherUsageStats = false
+
+[theme]
+# Accent colour: categorical slot 1 (matches the dashboard chart). Streamlit's
+# default red reads as an error colour on accuracy bars.
+primaryColor = "#257de0"

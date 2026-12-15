@@ -55,8 +55,9 @@ precision. The misses are the cases only the agent can resolve:
 | Short credit (decoy) | right UTR, but the bank paid 0.3–1.5 % less for no identifiable reason | `exception`: must not be force-matched |
 | No bank match | UTR matches nothing | `exception` (`UNEXPLAINED`) |
 
-`metrics.json` breaks accuracy down per scenario (`per_case`), so you can see exactly how
-the agent did on each one.
+`metrics.json` breaks accuracy down per scenario (`per_case`), and the dashboard's
+**Accuracy by scenario** table shows it with a rules/agent label per scenario, so you can see
+exactly how the agent did on each one.
 
 ### Options
 
