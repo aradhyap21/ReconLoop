@@ -4,16 +4,17 @@
 # Hypothesis test database (auto-generated, machine-specific)
 .hypothesis/
 
-# Generated synthetic data files — recreated from seed on every run
-data/generated/
+# Generated synthetic data — recreated from the seed on every run
+/data/
 
 # Python bytecode caches
 __pycache__/
 *.pyc
 *.pyo
 
-# mypy type-checking cache
+# Tool caches
 .mypy_cache/
+.ruff_cache/
 
 # pytest coverage artefacts
 .coverage
@@ -25,5 +26,5 @@ dist/
 build/
 .pytest_cache/
 
-# Pipeline outputs — recreated by `python main.py`
-output/
+# Pipeline outputs — recreated by `reconloop`
+/output/
